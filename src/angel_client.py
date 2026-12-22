@@ -185,16 +185,32 @@ def _resolve_angel_option_entry(
 
     if expiry_date is not None:
         exp_dt = expiry_date.date() if isinstance(expiry_date, datetime) else expiry_date
-        # Angel One NFO option symbols typically look like: BANKNIFTY29DEC2662900CE
         cand = f"NFO:{base}{exp_dt.strftime('%d%b%y').upper()}{strike_str}{opt}"
         if cand in idx:
             return idx[cand]
+    else:
+        exp_dt = date.today()
 
-    # Fallback: scan matching NFO keys for base + strike + opt
+    # Fallback: find all matching contracts for this strike & option type, then pick closest expiry date
     suffix = f"{strike_str}{opt}"
     prefix = f"NFO:{base}"
-    matches = [v for k, v in idx.items() if k.startswith(prefix) and k.endswith(suffix)]
-    return matches[0] if matches else None
+    best_entry = None
+    best_diff = 999999
+    for k, v in idx.items():
+        if not (k.startswith(prefix) and k.endswith(suffix)):
+            continue
+        mid = k[len(prefix) : -len(suffix)]
+        try:
+            k_dt = datetime.strptime(mid, "%d%b%y").date()
+            if k_dt < date.today():
+                continue
+            diff = abs((k_dt - exp_dt).days)
+            if diff < best_diff:
+                best_diff = diff
+                best_entry = v
+        except Exception:
+            continue
+    return best_entry
 
 
 def fetch_angel_ltp(
