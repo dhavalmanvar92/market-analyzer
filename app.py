@@ -1034,7 +1034,7 @@ def _render_screener_tab(refresh_mins: int, auto_bg: bool) -> None:
 
     st.dataframe(sc_df, use_container_width=True, hide_index=True)
 
-    pick_c1, pick_c2, pick_c3 = st.columns([2, 1, 1])
+    pick_c1, pick_c2, pick_c3, pick_c4 = st.columns([2, 1, 1, 1])
     with pick_c1:
         chosen_pick = st.selectbox("Select a Ranked Share", options=sc_df["Ticker"].tolist(), key="sc_pick")
     with pick_c2:
@@ -1049,6 +1049,14 @@ def _render_screener_tab(refresh_mins: int, auto_bg: bool) -> None:
         if st.button("⭐ Add to Watchlist", use_container_width=True, key="sc_wl_btn"):
             add_to_watchlist(chosen_pick)
             st.toast(f"Added {chosen_pick} to Watchlist")
+    with pick_c4:
+        st.write("")
+        st.write("")
+        if st.button("⭐ Add All to Watchlist", use_container_width=True, key="sc_wl_all_btn"):
+            all_picks = sc_df["Ticker"].tolist()
+            for sym_item in all_picks:
+                add_to_watchlist(sym_item)
+            st.toast(f"Added {len(all_picks)} shares to Watchlist!")
 
 
 def _render_ipo_tab(refresh_mins: int, auto_bg: bool) -> None:
