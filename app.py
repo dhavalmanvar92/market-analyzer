@@ -730,7 +730,28 @@ def _render_share_header(
 
     currency = info.get("currency", "INR")
     sym = "₹" if currency == "INR" else "$"
-    last_close = forecast["last_close"]
+    last_close = float(forecast["last_close"])
+    pred_price_hdr = float(forecast["predicted_price"])
+    low_80_hdr = float(forecast["low_80"])
+    high_80_hdr = float(forecast["high_80"])
+    low_95_hdr = float(forecast["low_95"])
+    high_95_hdr = float(forecast["high_95"])
+    price_src_note = ""
+
+    ang_key = st.session_state.get("angel_api_key", "")
+    ang_tok = st.session_state.get("angel_jwt_token", "")
+    if ang_key and ang_tok and last_close > 0:
+        ang_hdr = fetch_live_ltp(target_ticker, angel_api_key=ang_key, angel_jwt_token=ang_tok)
+        if ang_hdr.get("price") is not None:
+            ratio = float(ang_hdr["price"]) / last_close
+            last_close = float(ang_hdr["price"])
+            pred_price_hdr *= ratio
+            low_80_hdr *= ratio
+            high_80_hdr *= ratio
+            low_95_hdr *= ratio
+            high_95_hdr *= ratio
+            price_src_note = f" ({ang_hdr['source']})"
+
     prev_close = info.get("previous_close") or (float(df_raw["Close"].iloc[-2]) if len(df_raw) > 1 else last_close)
     day_chg = last_close - prev_close
     day_chg_pct = (day_chg / prev_close * 100.0) if prev_close else 0.0
@@ -745,10 +766,10 @@ def _render_share_header(
     )
 
     c1, c2, c3, c4, c5 = st.columns(5)
-    c1.metric("Latest Close", f"{sym}{last_close:,.2f}", f"{day_chg:+.2f} ({day_chg_pct:+.2f}%)")
+    c1.metric(f"Latest Price{price_src_note}", f"{sym}{last_close:,.2f}", f"{day_chg:+.2f} ({day_chg_pct:+.2f}%)")
     c2.metric(
         f"{horizon_label} Predicted Target",
-        f"{sym}{forecast['predicted_price']:,.2f}",
+        f"{sym}{pred_price_hdr:,.2f}",
         f"{forecast['final_expected_ret'] * 100:+.2f}%",
     )
     c3.metric("Ensemble Signal", forecast["signal"], f"Bullish Prob: {forecast['final_bullish_prob'] * 100:.1f}%")
@@ -761,8 +782,8 @@ def _render_share_header(
 
     st.info(
         f"**{horizon_label} Expected Range:** "
-        f"80% CI: **{sym}{forecast['low_80']:,.2f} – {sym}{forecast['high_80']:,.2f}** | "
-        f"95% CI: **{sym}{forecast['low_95']:,.2f} – {sym}{forecast['high_95']:,.2f}**"
+        f"80% CI: **{sym}{low_80_hdr:,.2f} – {sym}{high_80_hdr:,.2f}** | "
+        f"95% CI: **{sym}{low_95_hdr:,.2f} – {sym}{high_95_hdr:,.2f}**"
     )
     return sym, horizon_label
 

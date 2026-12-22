@@ -5,6 +5,7 @@ from typing import Any
 
 import pandas as pd
 
+from src.angel_client import fetch_angel_ltp, load_angel_session
 from src.indicators import add_technical_indicators
 from src.market_data import fetch_stock_history, fetch_stock_info
 from src.news_events import fetch_news_and_events
@@ -57,11 +58,24 @@ def _analyze_single_candidate(ticker: str, horizon_days: int) -> dict[str, Any] 
             top_headline = str(best_row["title"])
             top_event = str(best_row["event_type"])
 
+        cur_px = float(forecast["last_close"])
+        pred_px = float(forecast["predicted_price"])
+        ang_sess = load_angel_session()
+        if ang_sess and cur_px > 0:
+            try:
+                ang_res = fetch_angel_ltp(ang_sess["api_key"], ang_sess["jwt_token"], ticker)
+                if ang_res.get("price") is not None:
+                    ratio = float(ang_res["price"]) / cur_px
+                    cur_px = float(ang_res["price"])
+                    pred_px *= ratio
+            except Exception:
+                pass
+
         return {
             "Ticker": ticker,
             "Company": info["name"],
-            "Current Price": round(float(forecast["last_close"]), 2),
-            "Predicted Price": round(float(forecast["predicted_price"]), 2),
+            "Current Price": round(cur_px, 2),
+            "Predicted Price": round(pred_px, 2),
             "Expected Gain %": round(exp_ret_pct, 2),
             "Bullish Prob %": round(bull_prob_pct, 1),
             "Signal": forecast["signal"],

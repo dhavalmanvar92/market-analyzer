@@ -7,6 +7,7 @@ from typing import Any
 
 import pandas as pd
 
+from src.angel_client import fetch_angel_ltp, load_angel_session
 from src.indicators import add_technical_indicators
 from src.market_data import fetch_stock_history, fetch_stock_info, normalize_ticker
 from src.news_events import fetch_news_and_events
@@ -134,6 +135,10 @@ def run_watchlist_predictions(
     results: list[dict[str, Any]] = []
     errors: list[str] = []
 
+    ang_sess = load_angel_session()
+    ang_key = ang_sess["api_key"] if ang_sess else ""
+    ang_tok = ang_sess["jwt_token"] if ang_sess else ""
+
     for raw_t in tickers:
         t = normalize_ticker(raw_t)
         try:
@@ -146,10 +151,26 @@ def run_watchlist_predictions(
                 horizon=horizon_days,
                 weighted_sentiment=news["weighted_sentiment"],
             )
+            live_close = float(forecast["last_close"])
+            pred_price = float(forecast["predicted_price"])
+            low_80 = float(forecast["low_80"])
+            high_80 = float(forecast["high_80"])
+            if ang_key and ang_tok:
+                try:
+                    ang_res = fetch_angel_ltp(ang_key, ang_tok, t)
+                    if ang_res.get("price") is not None and live_close > 0:
+                        ratio = float(ang_res["price"]) / live_close
+                        live_close = float(ang_res["price"])
+                        pred_price *= ratio
+                        low_80 *= ratio
+                        high_80 *= ratio
+                except Exception:
+                    pass
+
             prev_close = info.get("previous_close") or (
-                float(df_raw["Close"].iloc[-2]) if len(df_raw) > 1 else float(forecast["last_close"])
+                float(df_raw["Close"].iloc[-2]) if len(df_raw) > 1 else live_close
             )
-            day_chg_pct = ((float(forecast["last_close"]) - prev_close) / prev_close * 100.0) if prev_close else 0.0
+            day_chg_pct = ((live_close - prev_close) / prev_close * 100.0) if prev_close else 0.0
             target_dt = pd.bdate_range(start=forecast["last_date"], periods=horizon_days + 1)[-1]
             results.append(
                 {
@@ -160,12 +181,12 @@ def run_watchlist_predictions(
                     "ticker": t,
                     "name": info["name"],
                     "horizon_days": int(horizon_days),
-                    "base_close": round(float(forecast["last_close"]), 2),
+                    "base_close": round(live_close, 2),
                     "day_chg_pct": round(day_chg_pct, 2),
-                    "predicted_price": round(float(forecast["predicted_price"]), 2),
+                    "predicted_price": round(pred_price, 2),
                     "expected_ret_pct": round(float(forecast["final_expected_ret"]) * 100.0, 2),
-                    "low_80": round(float(forecast["low_80"]), 2),
-                    "high_80": round(float(forecast["high_80"]), 2),
+                    "low_80": round(low_80, 2),
+                    "high_80": round(high_80, 2),
                     "signal": forecast["signal"],
                     "bullish_prob_pct": round(float(forecast["final_bullish_prob"]) * 100.0, 1),
                     "news_sentiment": news["sentiment_regime"],

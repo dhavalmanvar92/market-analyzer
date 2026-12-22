@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from src.angel_client import fetch_angel_ltp, load_angel_session
 from src.indicators import add_technical_indicators
 from src.market_data import fetch_stock_history, fetch_stock_info
 from src.news_events import fetch_news_and_events
@@ -452,17 +453,34 @@ def _scan_single_fno_stock(ticker: str, horizon_days: int) -> dict[str, Any] | N
         art_df = news["articles"]
         top_cat = str(art_df.iloc[0]["title"]) if (art_df is not None and not art_df.empty) else "Technical / Momentum"
 
+        cur_px = float(forecast["last_close"])
+        pred_px = float(forecast["predicted_price"])
+        l80 = float(forecast["low_80"])
+        h80 = float(forecast["high_80"])
+        ang_sess = load_angel_session()
+        if ang_sess and cur_px > 0:
+            try:
+                ang_res = fetch_angel_ltp(ang_sess["api_key"], ang_sess["jwt_token"], ticker)
+                if ang_res.get("price") is not None:
+                    ratio = float(ang_res["price"]) / cur_px
+                    cur_px = float(ang_res["price"])
+                    pred_px *= ratio
+                    l80 *= ratio
+                    h80 *= ratio
+            except Exception:
+                pass
+
         return {
             "snapshot_date": datetime.now().strftime("%Y-%m-%d"),
             "target_date": target_dt.strftime("%Y-%m-%d"),
             "horizon_days": int(horizon_days),
             "ticker": ticker,
             "name": info["name"],
-            "base_close": round(float(forecast["last_close"]), 2),
-            "predicted_price": round(float(forecast["predicted_price"]), 2),
+            "base_close": round(cur_px, 2),
+            "predicted_price": round(pred_px, 2),
             "expected_ret_pct": round(exp_ret_pct, 2),
-            "low_80": round(float(forecast["low_80"]), 2),
-            "high_80": round(float(forecast["high_80"]), 2),
+            "low_80": round(l80, 2),
+            "high_80": round(h80, 2),
             "bias": bias,
             "confidence_pct": round(confidence_pct, 1),
             "vol_regime": fno["vol_regime"],
