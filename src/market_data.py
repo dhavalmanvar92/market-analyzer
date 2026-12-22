@@ -85,9 +85,20 @@ def fetch_stock_history(
     period: str = "2y",
     interval: str = "1d",
 ) -> pd.DataFrame:
-    """Fetch OHLCV history for a single stock from Yahoo Finance."""
+    """Fetch OHLCV history for a single stock from Yahoo Finance (auto-falls back .BO -> .NS if sparse)."""
     t = yf.Ticker(ticker)
     df = t.history(period=period, interval=interval, auto_adjust=True)
+
+    # Yahoo Finance often has very sparse/short history for BSE (.BO) tickers; fall back to .NS if needed
+    if ticker.upper().endswith(".BO") and (df is None or len(df) < 60):
+        ns_ticker = f"{ticker[:-3]}.NS"
+        try:
+            df_ns = yf.Ticker(ns_ticker).history(period=period, interval=interval, auto_adjust=True)
+            if df_ns is not None and len(df_ns) > (len(df) if df is not None else 0):
+                df = df_ns
+        except Exception:
+            pass
+
     if df is None or df.empty:
         raise ValueError(f"No historical price data found for '{ticker}'.")
 
