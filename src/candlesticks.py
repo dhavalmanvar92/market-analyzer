@@ -1,0 +1,194 @@
+from __future__ import annotations
+
+from typing import Any
+import numpy as np
+import pandas as pd
+
+
+def add_candlestick_features(df: pd.DataFrame) -> pd.DataFrame:
+    """Compute candle anatomy and classic single/multi-bar candlestick pattern signals."""
+    out = df.copy()
+    o = out["Open"]
+    h = out["High"]
+    l = out["Low"]
+    c = out["Close"]
+
+    candle_range = (h - l).replace(0, np.nan)
+    body = c - o
+    abs_body = body.abs()
+    upper_wick = h - np.maximum(o, c)
+    lower_wick = np.minimum(o, c) - l
+
+    out["body_ratio"] = (body / candle_range).fillna(0.0).clip(-1.0, 1.0)
+    out["abs_body_ratio"] = (abs_body / candle_range).fillna(0.0).clip(0.0, 1.0)
+    out["upper_wick_ratio"] = (upper_wick / candle_range).fillna(0.0).clip(0.0, 1.0)
+    out["lower_wick_ratio"] = (lower_wick / candle_range).fillna(0.0).clip(0.0, 1.0)
+
+    # Single-candle patterns
+    is_doji = out["abs_body_ratio"] <= 0.12
+    is_hammer = (
+        (out["lower_wick_ratio"] >= 0.55)
+        & (out["upper_wick_ratio"] <= 0.15)
+        & (out["abs_body_ratio"] >= 0.08)
+        & (out["abs_body_ratio"] <= 0.35)
+    )
+    is_shooting_star = (
+        (out["upper_wick_ratio"] >= 0.55)
+        & (out["lower_wick_ratio"] <= 0.15)
+        & (out["abs_body_ratio"] >= 0.08)
+        & (out["abs_body_ratio"] <= 0.35)
+    )
+    is_bull_marubozu = (out["body_ratio"] >= 0.72) & (out["upper_wick_ratio"] <= 0.14) & (out["lower_wick_ratio"] <= 0.14)
+    is_bear_marubozu = (out["body_ratio"] <= -0.72) & (out["upper_wick_ratio"] <= 0.14) & (out["lower_wick_ratio"] <= 0.14)
+
+    # 2-candle patterns
+    prev_o = o.shift(1)
+    prev_c = c.shift(1)
+    prev_h = h.shift(1)
+    prev_l = l.shift(1)
+    prev_body = prev_c - prev_o
+
+    is_bull_engulfing = (prev_body < 0) & (body > 0) & (o <= prev_c) & (c >= prev_o) & (abs_body > prev_body.abs())
+    is_bear_engulfing = (prev_body > 0) & (body < 0) & (o >= prev_c) & (c <= prev_o) & (abs_body > prev_body.abs())
+    is_inside_bar = (h <= prev_h) & (l >= prev_l)
+
+    # 3-candle Morning / Evening Star
+    o2 = o.shift(2)
+    c2 = c.shift(2)
+    body2 = c2 - o2
+    prev_small = out["abs_body_ratio"].shift(1) <= 0.30
+    is_morning_star = (body2 < 0) & prev_small & (body > 0) & (c > (o2 + c2) / 2.0)
+    is_evening_star = (body2 > 0) & prev_small & (body < 0) & (c < (o2 + c2) / 2.0)
+
+    out["pat_doji"] = is_doji.astype(int)
+    out["pat_hammer"] = is_hammer.astype(int)
+    out["pat_shooting_star"] = is_shooting_star.astype(int)
+    out["pat_bull_engulfing"] = is_bull_engulfing.astype(int)
+    out["pat_bear_engulfing"] = is_bear_engulfing.astype(int)
+    out["pat_bull_marubozu"] = is_bull_marubozu.astype(int)
+    out["pat_bear_marubozu"] = is_bear_marubozu.astype(int)
+    out["pat_inside_bar"] = is_inside_bar.astype(int)
+    out["pat_morning_star"] = is_morning_star.astype(int)
+    out["pat_evening_star"] = is_evening_star.astype(int)
+
+    # Composite signed candlestick score (-3 to +3)
+    bull_score = (
+        is_hammer.astype(float) * 1.2
+        + is_bull_marubozu.astype(float) * 1.5
+        + is_bull_engulfing.astype(float) * 1.8
+        + is_morning_star.astype(float) * 2.0
+    )
+    bear_score = (
+        is_shooting_star.astype(float) * 1.2
+        + is_bear_marubozu.astype(float) * 1.5
+        + is_bear_engulfing.astype(float) * 1.8
+        + is_evening_star.astype(float) * 2.0
+    )
+    out["candle_pattern_score"] = (bull_score - bear_score).clip(-3.0, 3.0)
+    return out
+
+
+def _describe_row_patterns(row: pd.Series) -> tuple[str, str]:
+    """Return `(pattern_names, bias_label)` for a single candle row."""
+    found: list[str] = []
+    if row.get("pat_morning_star", 0):
+        found.append("Morning Star (Bullish)")
+    if row.get("pat_evening_star", 0):
+        found.append("Evening Star (Bearish)")
+    if row.get("pat_bull_engulfing", 0):
+        found.append("Bullish Engulfing")
+    if row.get("pat_bear_engulfing", 0):
+        found.append("Bearish Engulfing")
+    if row.get("pat_bull_marubozu", 0):
+        found.append("Bullish Marubozu")
+    if row.get("pat_bear_marubozu", 0):
+        found.append("Bearish Marubozu")
+    if row.get("pat_hammer", 0):
+        found.append("Hammer (Bullish)")
+    if row.get("pat_shooting_star", 0):
+        found.append("Shooting Star (Bearish)")
+    if row.get("pat_inside_bar", 0):
+        found.append("Inside Bar (Breakout Setup)")
+    if row.get("pat_doji", 0):
+        found.append("Doji (Indecision)")
+
+    score = float(row.get("candle_pattern_score", 0.0))
+    if score >= 0.8:
+        bias = "Bullish"
+    elif score <= -0.8:
+        bias = "Bearish"
+    elif float(row.get("body_ratio", 0.0)) >= 0.25:
+        bias = "Mild Bullish"
+    elif float(row.get("body_ratio", 0.0)) <= -0.25:
+        bias = "Mild Bearish"
+    else:
+        bias = "Neutral / Indecision"
+
+    if not found:
+        if float(row.get("body_ratio", 0.0)) >= 0.25:
+            found.append("Green Bullish Candle")
+        elif float(row.get("body_ratio", 0.0)) <= -0.25:
+            found.append("Red Bearish Candle")
+        else:
+            found.append("Small-Body Consolidation")
+
+    return ", ".join(found), bias
+
+
+def analyze_candle_status(df_ind: pd.DataFrame, ml_signal: str = "Neutral / Sideways", lookback: int = 10) -> dict[str, Any]:
+    """Summarize latest candle status, recent detected patterns, and alignment with ML F&O signal."""
+    if df_ind.empty:
+        return {
+            "latest_status": "N/A",
+            "latest_bias": "Neutral",
+            "body_pct": 0.0,
+            "upper_wick_pct": 0.0,
+            "lower_wick_pct": 0.0,
+            "volume_confirmed": False,
+            "alignment": "⚖️ Neutral",
+            "recent_table": pd.DataFrame(),
+        }
+
+    latest = df_ind.iloc[-1]
+    pat_str, bias = _describe_row_patterns(latest)
+    vol_ratio = float(latest.get("volume_ratio", 1.0)) if pd.notna(latest.get("volume_ratio", 1.0)) else 1.0
+    vol_confirmed = vol_ratio >= 1.2
+
+    ml_bull = ml_signal == "Bullish"
+    ml_bear = ml_signal == "Bearish"
+    c_bull = "Bullish" in bias
+    c_bear = "Bearish" in bias
+
+    if (ml_bull and c_bull) or (ml_bear and c_bear):
+        alignment = f"✅ Confirms {ml_signal}" + (" (High Volume)" if vol_confirmed else "")
+    elif (ml_bull and c_bear) or (ml_bear and c_bull):
+        alignment = f"⚠️ Conflicts with {ml_signal} (Candle is {bias})"
+    else:
+        alignment = f"⚖️ Neutral / Wait ({bias})"
+
+    recent_rows: list[dict[str, Any]] = []
+    tail_df = df_ind.tail(lookback).iloc[::-1]
+    for dt, row in tail_df.iterrows():
+        p_txt, b_txt = _describe_row_patterns(row)
+        recent_rows.append(
+            {
+                "Time / Date": pd.Timestamp(dt).strftime("%Y-%m-%d %H:%M") if pd.Timestamp(dt).hour != 0 else pd.Timestamp(dt).strftime("%Y-%m-%d"),
+                "Close": round(float(row["Close"]), 2),
+                "Candle Bias": b_txt,
+                "Detected Pattern / Status": p_txt,
+                "Body %": f"{float(row.get('body_ratio', 0.0)) * 100:+.1f}%",
+                "Vol Ratio": f"{float(row.get('volume_ratio', 1.0)):.2f}x",
+            }
+        )
+
+    return {
+        "latest_status": pat_str,
+        "latest_bias": bias,
+        "body_pct": round(float(latest.get("body_ratio", 0.0)) * 100.0, 1),
+        "upper_wick_pct": round(float(latest.get("upper_wick_ratio", 0.0)) * 100.0, 1),
+        "lower_wick_pct": round(float(latest.get("lower_wick_ratio", 0.0)) * 100.0, 1),
+        "volume_ratio": round(vol_ratio, 2),
+        "volume_confirmed": vol_confirmed,
+        "alignment": alignment,
+        "recent_table": pd.DataFrame(recent_rows),
+    }

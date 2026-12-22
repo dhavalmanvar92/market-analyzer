@@ -1,0 +1,247 @@
+from __future__ import annotations
+
+from datetime import date, datetime
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+from dotenv import load_dotenv
+import pyotp
+import requests
+
+
+ANGEL_SESSION_FILE = Path(".angel_session.json")
+SCRIP_MASTER_CACHE = Path("data/cache/angel_scrip_master.json")
+SCRIP_MASTER_URL = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
+
+_SCRIP_INDEX: dict[str, dict[str, str]] | None = None
+
+
+def load_angel_credentials() -> tuple[str, str]:
+    """Load optional Angel One SmartAPI credentials from .env / environment / Streamlit secrets."""
+    load_dotenv(override=False)
+    api_key = os.getenv("ANGEL_API_KEY", "").strip()
+    client_id = os.getenv("ANGEL_CLIENT_ID", "").strip()
+    if not api_key or not client_id:
+        try:
+            import streamlit as st
+
+            api_key = api_key or str(st.secrets.get("ANGEL_API_KEY", "")).strip()
+            client_id = client_id or str(st.secrets.get("ANGEL_CLIENT_ID", "")).strip()
+        except Exception:
+            pass
+    if api_key == "your_angel_api_key_here":
+        api_key = ""
+    if client_id == "your_angel_client_id_here":
+        client_id = ""
+    return api_key, client_id
+
+
+def save_angel_session(api_key: str, client_id: str, jwt_token: str, feed_token: str = "", user_name: str = "") -> None:
+    payload = {
+        "date": date.today().isoformat(),
+        "api_key": api_key,
+        "client_id": client_id,
+        "jwt_token": jwt_token,
+        "feed_token": feed_token,
+        "user_name": user_name,
+    }
+    ANGEL_SESSION_FILE.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+def load_angel_session() -> dict[str, str] | None:
+    if not ANGEL_SESSION_FILE.exists():
+        return None
+    try:
+        data = json.loads(ANGEL_SESSION_FILE.read_text(encoding="utf-8"))
+        if data.get("date") == date.today().isoformat() and data.get("jwt_token") and data.get("api_key"):
+            return data
+    except Exception:
+        pass
+    return None
+
+
+def clear_angel_session() -> None:
+    if ANGEL_SESSION_FILE.exists():
+        ANGEL_SESSION_FILE.unlink()
+
+
+def angel_login(api_key: str, client_id: str, mpin: str, totp_input: str) -> dict[str, str]:
+    """Authenticate with Angel One SmartAPI in read-only mode (supports 6-digit TOTP or TOTP secret)."""
+    from SmartApi import SmartConnect
+
+    totp_clean = totp_input.strip().replace(" ", "")
+    if totp_clean.isdigit() and len(totp_clean) == 6:
+        totp_code = totp_clean
+    else:
+        totp_code = pyotp.TOTP(totp_clean).now()
+
+    smart = SmartConnect(api_key=api_key.strip())
+    resp = smart.generateSession(client_id.strip(), mpin.strip(), totp_code)
+    if not resp or not resp.get("status"):
+        msg = (resp or {}).get("message") or "Angel One login failed."
+        raise ValueError(msg)
+
+    data = resp.get("data", {})
+    jwt_token = data.get("jwtToken", "")
+    feed_token = data.get("feedToken", "")
+    user_name = data.get("name") or client_id.strip()
+    if not jwt_token:
+        raise ValueError("Angel One did not return a valid session token.")
+
+    # Verify that the API Key itself is valid for market data (generateSession doesn't check X-PrivateKey)
+    clean_tok = jwt_token.removeprefix("Bearer ").strip()
+    smart_check = SmartConnect(api_key=api_key.strip(), access_token=clean_tok)
+    test_ltp = smart_check.ltpData("NSE", "Nifty 50", "99926000")
+    if not test_ltp or not test_ltp.get("status"):
+        err_msg = (test_ltp or {}).get("message") or "API Key rejected by Angel One."
+        raise ValueError(
+            f"{err_msg} — Please check that you entered the short ~8-character 'API Key' from "
+            "https://smartapi.angelbroking.com/ (My Apps), not your Secret Key or TOTP Secret."
+        )
+
+    save_angel_session(api_key.strip(), client_id.strip(), jwt_token, feed_token, user_name)
+    return {
+        "api_key": api_key.strip(),
+        "client_id": client_id.strip(),
+        "jwt_token": jwt_token,
+        "feed_token": feed_token,
+        "user_name": user_name,
+    }
+
+
+def _load_scrip_index() -> dict[str, dict[str, str]]:
+    """Download & index Angel One OpenAPIScripMaster once per day for fast symboltoken lookup."""
+    global _SCRIP_INDEX
+    if _SCRIP_INDEX is not None:
+        return _SCRIP_INDEX
+
+    raw_list: list[dict[str, Any]] = []
+    use_cached = False
+    if SCRIP_MASTER_CACHE.exists():
+        mtime = datetime.fromtimestamp(SCRIP_MASTER_CACHE.stat().st_mtime).date()
+        if mtime == date.today():
+            use_cached = True
+
+    if use_cached:
+        try:
+            raw_list = json.loads(SCRIP_MASTER_CACHE.read_text(encoding="utf-8"))
+        except Exception:
+            raw_list = []
+
+    if not raw_list:
+        try:
+            r = requests.get(SCRIP_MASTER_URL, timeout=15)
+            if r.status_code == 200:
+                raw_list = r.json()
+                SCRIP_MASTER_CACHE.parent.mkdir(parents=True, exist_ok=True)
+                SCRIP_MASTER_CACHE.write_text(json.dumps(raw_list), encoding="utf-8")
+        except Exception:
+            raw_list = []
+
+    idx: dict[str, dict[str, str]] = {}
+    for item in raw_list:
+        exch = str(item.get("exch_seg", "")).upper()
+        sym = str(item.get("symbol", "")).upper()
+        tok = str(item.get("token", ""))
+        if not exch or not sym or not tok:
+            continue
+        if exch in ("NSE", "BSE", "NFO"):
+            idx[f"{exch}:{sym}"] = {"exchange": exch, "tradingsymbol": sym, "symboltoken": tok}
+
+    _SCRIP_INDEX = idx
+    return idx
+
+
+def _resolve_angel_spot_key(ticker: str) -> tuple[str, str]:
+    t = ticker.upper()
+    if t == "^NSEI":
+        return "NSE", "Nifty 50"
+    if t == "^NSEBANK":
+        return "NSE", "Nifty Bank"
+    if t.endswith(".BO"):
+        return "BSE", f"{t[:-3]}-EQ"
+    if t.endswith(".NS"):
+        return "NSE", f"{t[:-3]}-EQ"
+    return "NSE", f"{t}-EQ"
+
+
+def _resolve_angel_option_entry(
+    idx: dict[str, dict[str, str]],
+    ticker: str,
+    expiry_date: Any,
+    strike: float,
+    option_type: str,
+) -> dict[str, str] | None:
+    base = ticker.split(".")[0].lstrip("^").upper()
+    if base == "NSEI":
+        base = "NIFTY"
+    elif base == "NSEBANK":
+        base = "BANKNIFTY"
+
+    strike_str = str(int(strike)) if float(strike) == int(strike) else f"{float(strike):.1f}"
+    opt = option_type.upper()
+
+    if expiry_date is not None:
+        exp_dt = expiry_date.date() if isinstance(expiry_date, datetime) else expiry_date
+        # Angel One NFO option symbols typically look like: BANKNIFTY29DEC2662900CE
+        cand = f"NFO:{base}{exp_dt.strftime('%d%b%y').upper()}{strike_str}{opt}"
+        if cand in idx:
+            return idx[cand]
+
+    # Fallback: scan matching NFO keys for base + strike + opt
+    suffix = f"{strike_str}{opt}"
+    prefix = f"NFO:{base}"
+    matches = [v for k, v in idx.items() if k.startswith(prefix) and k.endswith(suffix)]
+    return matches[0] if matches else None
+
+
+def fetch_angel_ltp(
+    api_key: str,
+    jwt_token: str,
+    ticker: str,
+    expiry_date: Any = None,
+    strike: float | None = None,
+    option_type: str = "CE",
+) -> dict[str, Any]:
+    """Fetch real-time Spot & Option LTP from Angel One SmartAPI (strictly read-only)."""
+    from SmartApi import SmartConnect
+
+    clean_tok = jwt_token.removeprefix("Bearer ").strip()
+    smart = SmartConnect(api_key=api_key.strip(), access_token=clean_tok)
+    idx = _load_scrip_index()
+
+    exch, sym = _resolve_angel_spot_key(ticker)
+    spot_entry = idx.get(f"{exch}:{sym.upper()}")
+    if not spot_entry and exch == "NSE" and ticker.upper().endswith(".NS"):
+        spot_entry = idx.get(f"NSE:{ticker.upper()[:-3]}")
+
+    spot_px = None
+    opt_px = None
+    note = ""
+
+    if spot_entry:
+        try:
+            res = smart.ltpData(spot_entry["exchange"], spot_entry["tradingsymbol"], spot_entry["symboltoken"])
+            if res and res.get("status") and res.get("data", {}).get("ltp") is not None:
+                spot_px = float(res["data"]["ltp"])
+            elif res and res.get("message"):
+                note = f"Angel: {res.get('message')}"
+        except Exception as exc:
+            note = f"Angel Spot err ({exc})"
+
+    if strike is not None and expiry_date is not None:
+        opt_entry = _resolve_angel_option_entry(idx, ticker, expiry_date, strike, option_type)
+        if opt_entry:
+            try:
+                ores = smart.ltpData(opt_entry["exchange"], opt_entry["tradingsymbol"], opt_entry["symboltoken"])
+                if ores and ores.get("status") and ores.get("data", {}).get("ltp") is not None:
+                    opt_px = float(ores["data"]["ltp"])
+                    note = f"Angel Live ({opt_entry['tradingsymbol']})"
+                elif ores and ores.get("message") and not note:
+                    note = f"Angel: {ores.get('message')}"
+            except Exception as exc:
+                note = f"Angel Opt err ({exc})"
+
+    return {"price": spot_px, "option_price": opt_px, "note": note}

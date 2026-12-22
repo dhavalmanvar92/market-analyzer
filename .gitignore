@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+.kite_session.json
+.angel_session.json
+.pytest_cache/
+data/
+logs/
+*.zip

@@ -1,0 +1,16 @@
+streamlit>=1.37.0
+yfinance>=0.2.40
+pandas>=2.1.0
+numpy>=1.26.0
+scikit-learn>=1.4.0
+plotly>=5.20.0
+feedparser>=6.0.11
+vaderSentiment>=3.3.2
+requests>=2.31.0
+beautifulsoup4>=4.12.3
+kiteconnect>=5.0.0
+python-dotenv>=1.0.1
+smartapi-python>=1.5.5
+pyotp>=2.9.0
+logzero>=1.7.0
+websocket-client>=1.7.0
