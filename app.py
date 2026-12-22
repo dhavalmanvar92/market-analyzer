@@ -202,8 +202,8 @@ with st.sidebar:
 
     st.divider()
     st.header("Background Auto-Refresh")
-    auto_refresh = st.checkbox("Auto-refresh data in background", value=True)
-    refresh_minutes = st.selectbox("Refresh Interval (minutes)", options=[1, 5, 15, 30], index=1)
+    auto_refresh = st.checkbox("Auto-refresh data in background", value=False)
+    refresh_minutes = st.selectbox("Refresh Interval (minutes)", options=[5, 15, 30], index=1)
     run_every = timedelta(minutes=refresh_minutes) if auto_refresh else None
 
     if st.button("🔄 Refresh Now", use_container_width=True):
@@ -392,7 +392,7 @@ def _render_live_5m_fno_panel(
     cached_news: dict | None = None,
 ) -> None:
     """Fast-ticking F&O live price, manual Predict button, contract table, and merged live+predicted candle chart."""
-    live_tick_on = st.checkbox("🔴 Live Tick (Every 2s)", value=True, key="fno_live_tick_chk")
+    live_tick_on = st.checkbox("🔴 Live Tick (Every 2s)", value=False, key="fno_live_tick_chk")
     run_tick = timedelta(seconds=2) if live_tick_on else None
 
     opt_contract_sym = format_nse_option_symbol(
@@ -810,9 +810,13 @@ def _render_watchlist_tab(refresh_mins: int, auto_bg: bool) -> None:
         saved_at, cached_wl = load_cache(wl_cache_key)
 
         if cached_wl is None:
-            with st.spinner(f"Loading live prices, news & {wl_horizon}D predictions for {len(wl)} watchlist shares..."):
-                res_df, errs = run_watchlist_predictions(wl, horizon_days=int(wl_horizon), save_snapshot=False)
-                saved_at = save_cache(wl_cache_key, {"res_df": res_df, "errs": errs})
+            if refresh_wl:
+                with st.spinner(f"Loading live prices, news & {wl_horizon}D predictions for {len(wl)} watchlist shares..."):
+                    res_df, errs = run_watchlist_predictions(wl, horizon_days=int(wl_horizon), save_snapshot=False)
+                    saved_at = save_cache(wl_cache_key, {"res_df": res_df, "errs": errs})
+            else:
+                res_df, errs = pd.DataFrame(), []
+                st.info("Click **🔄 Refresh Watchlist Now** to load live predictions for your watchlist shares.")
         else:
             res_df = cached_wl.get("res_df", pd.DataFrame())
             errs = cached_wl.get("errs", [])
@@ -983,10 +987,14 @@ def _render_screener_tab(refresh_mins: int, auto_bg: bool) -> None:
     saved_at, sc_df = load_cache(sc_key)
 
     if sc_df is None:
-        with st.spinner("Scanning 15 popular NSE shares, live news & ML forecasts..."):
-            sc_df = scan_event_opportunities(horizon_days=int(sc_horizon))
-            if not sc_df.empty:
-                saved_at = save_cache(sc_key, sc_df)
+        if run_scan:
+            with st.spinner("Scanning 15 popular NSE shares, live news & ML forecasts..."):
+                sc_df = scan_event_opportunities(horizon_days=int(sc_horizon))
+                if not sc_df.empty:
+                    saved_at = save_cache(sc_key, sc_df)
+        else:
+            st.info("Click **🔍 Scan Popular Shares by News & Events** to run the screener.")
+            return
     elif run_scan or (auto_bg and is_stale(saved_at, refresh_mins)):
         trigger_background_refresh(
             job_key=sc_key,
@@ -1033,10 +1041,14 @@ def _render_ipo_tab(refresh_mins: int, auto_bg: bool) -> None:
     saved_at, ipo_payload = load_cache(ipo_key)
 
     if ipo_payload is None:
-        with st.spinner("Fetching live NSE Active & Upcoming IPOs and researching GMP/news..."):
-            ipo_df, headlines_map = fetch_indian_ipos()
-            if not ipo_df.empty:
-                saved_at = save_cache(ipo_key, (ipo_df, headlines_map))
+        if refresh_ipo:
+            with st.spinner("Fetching live NSE Active & Upcoming IPOs and researching GMP/news..."):
+                ipo_df, headlines_map = fetch_indian_ipos()
+                if not ipo_df.empty:
+                    saved_at = save_cache(ipo_key, (ipo_df, headlines_map))
+        else:
+            ipo_df, headlines_map = pd.DataFrame(), {}
+            st.info("Click **🔄 Refresh Live NSE IPO Data & Research** to load live Active & Upcoming IPOs.")
     else:
         ipo_df, headlines_map = ipo_payload
         if refresh_ipo or (auto_bg and is_stale(saved_at, refresh_mins)):
@@ -1087,10 +1099,11 @@ def _render_ipo_tab(refresh_mins: int, auto_bg: bool) -> None:
     recent_key = "ipo_recent_15"
     rec_saved_at, recent_df = load_cache(recent_key)
     if recent_df is None:
-        with st.spinner("Fetching 15 recently listed IPOs and comparing Predicted GMP vs Actual Gain..."):
-            recent_df = fetch_recently_listed_ipos(limit=15)
-            if not recent_df.empty:
-                rec_saved_at = save_cache(recent_key, recent_df)
+        if refresh_ipo:
+            with st.spinner("Fetching 15 recently listed IPOs and comparing Predicted GMP vs Actual Gain..."):
+                recent_df = fetch_recently_listed_ipos(limit=15)
+                if not recent_df.empty:
+                    rec_saved_at = save_cache(recent_key, recent_df)
     elif refresh_ipo or (auto_bg and is_stale(rec_saved_at, refresh_mins)):
         trigger_background_refresh(
             job_key=recent_key,
@@ -1647,10 +1660,13 @@ def render_top_tabs() -> None:
         fno_cache_key = f"fno_top5_h{int(fno_scan_h)}"
         fno_saved_at, top5_df = load_cache(fno_cache_key)
         if top5_df is None:
-            with st.spinner("Scanning NSE F&O universe for the 5 strongest Bullish/Bearish trends..."):
-                top5_df = scan_top_trending_fno(horizon_days=int(fno_scan_h), top_n=5)
-                if not top5_df.empty:
-                    fno_saved_at = save_cache(fno_cache_key, top5_df)
+            if refresh_fno_scan:
+                with st.spinner("Scanning NSE F&O universe for the 5 strongest Bullish/Bearish trends..."):
+                    top5_df = scan_top_trending_fno(horizon_days=int(fno_scan_h), top_n=5)
+                    if not top5_df.empty:
+                        fno_saved_at = save_cache(fno_cache_key, top5_df)
+            else:
+                st.info("Click **🔍 Refresh Top 5 F&O Scan** to scan the NSE F&O universe.")
         elif refresh_fno_scan or (auto_refresh and is_stale(fno_saved_at, refresh_minutes)):
             trigger_background_refresh(
                 job_key=fno_cache_key,

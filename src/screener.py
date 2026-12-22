@@ -83,7 +83,7 @@ def scan_event_opportunities(
     universe = tickers or POPULAR_OPPORTUNITY_UNIVERSE
     rows: list[dict[str, Any]] = []
 
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=2) as pool:
         futures = [pool.submit(_analyze_single_candidate, t, horizon_days) for t in universe]
         for fut in as_completed(futures):
             res = fut.result()

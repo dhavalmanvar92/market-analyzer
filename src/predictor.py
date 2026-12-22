@@ -65,7 +65,7 @@ def _build_regressors(random_state: int = 42, fast_mode: bool = False) -> list[t
         (
             "RandomForest",
             RandomForestRegressor(
-                n_estimators=n_est, max_depth=6, min_samples_leaf=5, random_state=random_state, n_jobs=-1
+                n_estimators=n_est, max_depth=6, min_samples_leaf=5, random_state=random_state, n_jobs=1
             ),
         ),
         ("Ridge", make_pipeline(StandardScaler(), Ridge(alpha=5.0))),
@@ -85,7 +85,7 @@ def _build_classifiers(random_state: int = 42, fast_mode: bool = False) -> list[
         (
             "RandomForest",
             RandomForestClassifier(
-                n_estimators=n_est, max_depth=6, min_samples_leaf=5, random_state=random_state, n_jobs=-1
+                n_estimators=n_est, max_depth=6, min_samples_leaf=5, random_state=random_state, n_jobs=1
             ),
         ),
         ("LogisticRegression", make_pipeline(StandardScaler(), LogisticRegression(C=0.5, max_iter=500 if fast_mode else 1000))),

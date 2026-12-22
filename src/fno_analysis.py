@@ -478,7 +478,7 @@ def _scan_single_fno_stock(ticker: str, horizon_days: int) -> dict[str, Any] | N
 def scan_top_trending_fno(horizon_days: int = 1, top_n: int = 5) -> pd.DataFrame:
     """Scan liquid NSE F&O stocks and return the Top `top_n` highest-conviction Bullish/Bearish setups."""
     rows: list[dict[str, Any]] = []
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=2) as pool:
         futures = [pool.submit(_scan_single_fno_stock, t, horizon_days) for t in FNO_STOCK_UNIVERSE]
         for fut in as_completed(futures):
             res = fut.result()
