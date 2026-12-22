@@ -85,7 +85,25 @@ def fetch_stock_history(
     period: str = "2y",
     interval: str = "1d",
 ) -> pd.DataFrame:
-    """Fetch OHLCV history for a single stock from Yahoo Finance (auto-falls back .BO -> .NS if sparse)."""
+    """Fetch OHLCV history (uses Angel One official NSE/BSE candles when connected, else Yahoo Finance)."""
+    if ticker.upper().endswith((".NS", ".BO")) or ticker.upper() in ("^NSEI", "^NSEBANK"):
+        try:
+            from src.angel_client import fetch_angel_history, load_angel_session
+
+            ang_sess = load_angel_session()
+            if ang_sess:
+                ang_df = fetch_angel_history(
+                    ang_sess["api_key"],
+                    ang_sess["jwt_token"],
+                    ticker,
+                    period=period,
+                    interval=interval,
+                )
+                if ang_df is not None and not ang_df.empty:
+                    return ang_df
+        except Exception:
+            pass
+
     t = yf.Ticker(ticker)
     df = t.history(period=period, interval=interval, auto_adjust=True)
 

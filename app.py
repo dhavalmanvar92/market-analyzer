@@ -12,6 +12,7 @@ from src.angel_client import (
     clear_angel_session,
     load_angel_credentials,
     load_angel_session,
+    try_angel_auto_login,
 )
 from src.candlesticks import analyze_candle_status
 from src.event_impact import analyze_past_events_and_impact
@@ -116,7 +117,7 @@ if "angel_api_key" not in st.session_state:
 if "angel_client_id" not in st.session_state:
     st.session_state["angel_client_id"] = env_ang_cid
 if "angel_jwt_token" not in st.session_state:
-    ang_saved = load_angel_session()
+    ang_saved = load_angel_session() or try_angel_auto_login()
     if ang_saved:
         st.session_state["angel_api_key"] = ang_saved["api_key"]
         st.session_state["angel_client_id"] = ang_saved["client_id"]

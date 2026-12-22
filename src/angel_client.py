@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import json
 import os
 from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
+import pandas as pd
 import pyotp
 import requests
 
@@ -36,6 +37,30 @@ def load_angel_credentials() -> tuple[str, str]:
     if client_id == "your_angel_client_id_here":
         client_id = ""
     return api_key, client_id
+
+
+def try_angel_auto_login() -> dict[str, str] | None:
+    """If ANGEL_API_KEY, ANGEL_CLIENT_ID, ANGEL_MPIN, and ANGEL_TOTP_SECRET are configured, auto-login."""
+    existing = load_angel_session()
+    if existing:
+        return existing
+    api_key, client_id = load_angel_credentials()
+    mpin = os.getenv("ANGEL_MPIN", "").strip()
+    totp_sec = os.getenv("ANGEL_TOTP_SECRET", "").strip()
+    if not mpin or not totp_sec:
+        try:
+            import streamlit as st
+
+            mpin = mpin or str(st.secrets.get("ANGEL_MPIN", "")).strip()
+            totp_sec = totp_sec or str(st.secrets.get("ANGEL_TOTP_SECRET", "")).strip()
+        except Exception:
+            pass
+    if api_key and client_id and mpin and totp_sec:
+        try:
+            return angel_login(api_key, client_id, mpin, totp_sec)
+        except Exception:
+            return None
+    return None
 
 
 def save_angel_session(api_key: str, client_id: str, jwt_token: str, feed_token: str = "", user_name: str = "") -> None:
@@ -261,3 +286,61 @@ def fetch_angel_ltp(
                 note = f"Angel Opt err ({exc})"
 
     return {"price": spot_px, "option_price": opt_px, "note": note}
+
+
+def fetch_angel_history(
+    api_key: str,
+    jwt_token: str,
+    ticker: str,
+    period: str = "2y",
+    interval: str = "1d",
+) -> pd.DataFrame | None:
+    """Fetch official NSE/BSE OHLCV historical candles from Angel One SmartAPI."""
+    from SmartApi import SmartConnect
+
+    interval_map = {
+        "1d": ("ONE_DAY", 730 if period == "2y" else (1825 if period == "5y" else 365)),
+        "1h": ("ONE_HOUR", 180),
+        "15m": ("FIFTEEN_MINUTE", 60),
+        "5m": ("FIVE_MINUTE", 30),
+    }
+    if interval not in interval_map:
+        return None
+    angel_interval, lookback_days = interval_map[interval]
+
+    idx = _load_scrip_index()
+    exch, sym = _resolve_angel_spot_key(ticker)
+    spot_entry = idx.get(f"{exch}:{sym.upper()}")
+    if not spot_entry and exch == "NSE" and ticker.upper().endswith(".NS"):
+        spot_entry = idx.get(f"NSE:{ticker.upper()[:-3]}")
+    if not spot_entry and exch == "BSE" and ticker.upper().endswith(".BO"):
+        spot_entry = idx.get(f"NSE:{ticker.upper()[:-3]}-EQ")
+    if not spot_entry:
+        return None
+
+    clean_tok = jwt_token.removeprefix("Bearer ").strip()
+    smart = SmartConnect(api_key=api_key.strip(), access_token=clean_tok)
+
+    end_dt = datetime.now()
+    start_dt = end_dt - timedelta(days=lookback_days)
+    params = {
+        "exchange": spot_entry["exchange"],
+        "symboltoken": spot_entry["symboltoken"],
+        "interval": angel_interval,
+        "fromdate": start_dt.strftime("%Y-%m-%d 09:00"),
+        "todate": end_dt.strftime("%Y-%m-%d %H:%M"),
+    }
+    try:
+        resp = smart.getCandleData(params)
+        if not resp or not resp.get("status") or not resp.get("data"):
+            return None
+        df = pd.DataFrame(
+            resp["data"],
+            columns=["Date", "Open", "High", "Low", "Close", "Volume"],
+        )
+        df["Date"] = pd.to_datetime(df["Date"]).dt.tz_localize(None)
+        df = df.set_index("Date")[["Open", "High", "Low", "Close", "Volume"]].astype(float)
+        df = df.dropna(subset=["Close"]).sort_index()
+        return df if len(df) >= 30 else None
+    except Exception:
+        return None
