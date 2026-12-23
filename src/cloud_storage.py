@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from datetime import datetime
 import json
 import os
 from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
+import pandas as pd
 import requests
 
 
@@ -120,21 +122,56 @@ def save_json_doc(filename: str, data: Any) -> None:
 
 
 def export_all_user_data() -> str:
-    """Export watchlist, saved predictions, F&O logs, and preferences as one JSON backup."""
+    """Export watchlist, saved predictions, F&O logs, tab snapshots, and preferences as one JSON backup."""
     bundle = {
         "watchlist.json": load_json_doc("watchlist.json", []),
         "prediction_log.json": load_json_doc("prediction_log.json", []),
         "fno_prediction_log.json": load_json_doc("fno_prediction_log.json", []),
         "user_prefs.json": load_json_doc("user_prefs.json", {}),
+        "watchlist_live_snapshot.json": load_json_doc("watchlist_live_snapshot.json", {}),
+        "screener_snapshot.json": load_json_doc("screener_snapshot.json", {}),
+        "ipo_snapshot.json": load_json_doc("ipo_snapshot.json", {}),
+        "fno_top5_snapshot.json": load_json_doc("fno_top5_snapshot.json", {}),
+        "fno_frozen_5m.json": load_json_doc("fno_frozen_5m.json", {}),
     }
     return json.dumps(bundle, indent=2)
 
 
 def import_all_user_data(raw_json: str) -> None:
-    """Restore watchlist, saved predictions, F&O logs, and preferences from a JSON backup."""
+    """Restore watchlist, saved predictions, F&O logs, tab snapshots, and preferences from a JSON backup."""
     bundle = json.loads(raw_json)
     if not isinstance(bundle, dict):
         raise ValueError("Invalid backup file format.")
-    for key in ("watchlist.json", "prediction_log.json", "fno_prediction_log.json", "user_prefs.json"):
+    for key in (
+        "watchlist.json",
+        "prediction_log.json",
+        "fno_prediction_log.json",
+        "user_prefs.json",
+        "watchlist_live_snapshot.json",
+        "screener_snapshot.json",
+        "ipo_snapshot.json",
+        "fno_top5_snapshot.json",
+        "fno_frozen_5m.json",
+    ):
         if key in bundle:
             save_json_doc(key, bundle[key])
+
+
+def save_df_snapshot(filename: str, df: pd.DataFrame, extra: dict[str, Any] | None = None) -> str:
+    """Persist a DataFrame + optional metadata as JSON locally and to GitHub Gist."""
+    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    payload = {
+        "saved_at": ts,
+        "rows": df.to_dict(orient="records") if df is not None and not df.empty else [],
+        "extra": extra or {},
+    }
+    save_json_doc(filename, payload)
+    return ts
+
+
+def load_df_snapshot(filename: str) -> tuple[str | None, pd.DataFrame, dict[str, Any]]:
+    """Load a persisted DataFrame snapshot from disk or GitHub Gist."""
+    payload = load_json_doc(filename, {})
+    if not isinstance(payload, dict) or not payload.get("rows"):
+        return None, pd.DataFrame(), payload.get("extra", {}) if isinstance(payload, dict) else {}
+    return payload.get("saved_at"), pd.DataFrame(payload["rows"]), payload.get("extra", {})

@@ -19,7 +19,9 @@ from src.cloud_storage import (
     export_all_user_data,
     import_all_user_data,
     is_cloud_sync_enabled,
+    load_df_snapshot,
     load_json_doc,
+    save_df_snapshot,
     save_json_doc,
 )
 from src.event_impact import analyze_past_events_and_impact
@@ -549,7 +551,7 @@ def _render_live_5m_fno_panel(
             opt_10m_frozen = float(str(frozen_contract["Next 10m Option"]).split(" ")[0].replace(",", ""))
             opt_15m_frozen = float(str(frozen_contract["Next 15m Option"]).split(" ")[0].replace(",", ""))
 
-            st.session_state["fno_manual_5m_pred"] = {
+            pred_payload = {
                 "ticker": target_ticker,
                 "capture_dt": cap_dt,
                 "t5_dt": t5_dt,
@@ -582,8 +584,48 @@ def _render_live_5m_fno_panel(
                 "atr_pad": atr_val * 0.45,
                 "df_5m_ind": bundle_5m["df_5m_ind"],
             }
+            st.session_state["fno_manual_5m_pred"] = pred_payload
+
+            # Persist frozen 5/10/15m prediction to disk & GitHub Gist
+            df_tail = bundle_5m["df_5m_ind"].tail(40)[["Open", "High", "Low", "Close"]].copy()
+            df_tail.index = df_tail.index.strftime("%Y-%m-%d %H:%M:%S")
+            save_json_doc(
+                "fno_frozen_5m.json",
+                {
+                    **{k: v for k, v in pred_payload.items() if k not in ("capture_dt", "t5_dt", "t10_dt", "t15_dt", "df_5m_ind")},
+                    "capture_dt": cap_dt.isoformat(),
+                    "t5_dt": t5_dt.isoformat(),
+                    "t10_dt": t10_dt.isoformat(),
+                    "t15_dt": t15_dt.isoformat(),
+                    "df_5m_tail": df_tail.reset_index().to_dict(orient="records"),
+                },
+            )
 
         pred_state = st.session_state.get("fno_manual_5m_pred")
+        if pred_state is None or pred_state.get("ticker") != target_ticker:
+            # Try restoring from persistent cloud/disk snapshot
+            saved_f5 = load_json_doc("fno_frozen_5m.json", {})
+            if isinstance(saved_f5, dict) and saved_f5.get("ticker") == target_ticker and saved_f5.get("capture_dt"):
+                try:
+                    tail_df = pd.DataFrame(saved_f5.get("df_5m_tail", []))
+                    if not tail_df.empty and "Date" in tail_df.columns:
+                        tail_df["Date"] = pd.to_datetime(tail_df["Date"])
+                        tail_df = tail_df.set_index("Date")
+                    elif not tail_df.empty and "index" in tail_df.columns:
+                        tail_df["index"] = pd.to_datetime(tail_df["index"])
+                        tail_df = tail_df.set_index("index")
+                    pred_state = {
+                        **saved_f5,
+                        "capture_dt": datetime.fromisoformat(saved_f5["capture_dt"]),
+                        "t5_dt": datetime.fromisoformat(saved_f5["t5_dt"]),
+                        "t10_dt": datetime.fromisoformat(saved_f5["t10_dt"]),
+                        "t15_dt": datetime.fromisoformat(saved_f5["t15_dt"]),
+                        "df_5m_ind": tail_df,
+                    }
+                    st.session_state["fno_manual_5m_pred"] = pred_state
+                except Exception:
+                    pred_state = None
+
         if pred_state is None or pred_state.get("ticker") != target_ticker:
             st.info("👆 Click **🚀 Predict Next 5/10/15-Min** when you are ready to capture the current live price & time and freeze the 5/10/15-minute predictions.")
             return
@@ -591,6 +633,7 @@ def _render_live_5m_fno_panel(
         # Freeze actual market values as each 5m / 10m / 15m timestamp is reached
         now_dt = datetime.now()
         actuals = pred_state.setdefault("actuals", {})
+        actuals_updated = False
         for h_key, dt_key in [("5m", "t5_dt"), ("10m", "t10_dt"), ("15m", "t15_dt")]:
             target_t = pred_state[dt_key]
             if now_dt >= target_t and h_key not in actuals:
@@ -599,6 +642,12 @@ def _render_live_5m_fno_panel(
                     "opt": float(live_opt_px) if (live_opt_px is not None and live_opt_px > 0) else None,
                     "recorded_at": now_dt.strftime("%H:%M:%S"),
                 }
+                actuals_updated = True
+        if actuals_updated:
+            saved_f5 = load_json_doc("fno_frozen_5m.json", {})
+            if isinstance(saved_f5, dict) and saved_f5.get("ticker") == target_ticker:
+                saved_f5["actuals"] = actuals
+                save_json_doc("fno_frozen_5m.json", saved_f5)
 
         p_spot = float(pred_state["pred_spot_5m"])
         p_spot_10m = float(pred_state["pred_spot_10m"])
@@ -877,9 +926,16 @@ def _render_watchlist_tab(refresh_mins: int, auto_bg: bool) -> None:
                 with st.spinner(f"Loading live prices, news & {wl_horizon}D predictions for {len(wl)} watchlist shares..."):
                     res_df, errs = run_watchlist_predictions(wl, horizon_days=int(wl_horizon), save_snapshot=False)
                     saved_at = save_cache(wl_cache_key, {"res_df": res_df, "errs": errs})
+                    if not res_df.empty:
+                        save_df_snapshot("watchlist_live_snapshot.json", res_df, {"errs": errs})
             else:
-                res_df, errs = pd.DataFrame(), []
-                st.info("Click **🔄 Refresh Watchlist Now** to load live predictions for your watchlist shares.")
+                snap_ts, snap_df, snap_extra = load_df_snapshot("watchlist_live_snapshot.json")
+                res_df = snap_df
+                errs = snap_extra.get("errs", [])
+                if res_df.empty:
+                    st.info("Click **🔄 Refresh Watchlist Now** to load live predictions for your watchlist shares.")
+                else:
+                    st.caption(f"Restored Watchlist snapshot from **{snap_ts}**")
         else:
             res_df = cached_wl.get("res_df", pd.DataFrame())
             errs = cached_wl.get("errs", [])
@@ -1055,9 +1111,13 @@ def _render_screener_tab(refresh_mins: int, auto_bg: bool) -> None:
                 sc_df = scan_event_opportunities(horizon_days=int(sc_horizon))
                 if not sc_df.empty:
                     saved_at = save_cache(sc_key, sc_df)
+                    save_df_snapshot("screener_snapshot.json", sc_df, {"horizon": int(sc_horizon)})
         else:
-            st.info("Click **🔍 Scan Popular Shares by News & Events** to run the screener.")
-            return
+            snap_ts, sc_df, _ = load_df_snapshot("screener_snapshot.json")
+            if sc_df.empty:
+                st.info("Click **🔍 Scan Popular Shares by News & Events** to run the screener.")
+                return
+            st.caption(f"Restored Event & News Top Picks from **{snap_ts}**")
     elif run_scan or (auto_bg and is_stale(saved_at, refresh_mins)):
         trigger_background_refresh(
             job_key=sc_key,
@@ -1117,9 +1177,14 @@ def _render_ipo_tab(refresh_mins: int, auto_bg: bool) -> None:
                 ipo_df, headlines_map = fetch_indian_ipos()
                 if not ipo_df.empty:
                     saved_at = save_cache(ipo_key, (ipo_df, headlines_map))
+                    save_df_snapshot("ipo_snapshot.json", ipo_df, {"headlines_map": headlines_map})
         else:
-            ipo_df, headlines_map = pd.DataFrame(), {}
-            st.info("Click **🔄 Refresh Live NSE IPO Data & Research** to load live Active & Upcoming IPOs.")
+            snap_ts, ipo_df, ipo_extra = load_df_snapshot("ipo_snapshot.json")
+            headlines_map = ipo_extra.get("headlines_map", {})
+            if ipo_df.empty:
+                st.info("Click **🔄 Refresh Live NSE IPO Data & Research** to load live Active & Upcoming IPOs.")
+            else:
+                st.caption(f"Restored IPO data from **{snap_ts}**")
     else:
         ipo_df, headlines_map = ipo_payload
         if refresh_ipo or (auto_bg and is_stale(saved_at, refresh_mins)):
@@ -1175,6 +1240,9 @@ def _render_ipo_tab(refresh_mins: int, auto_bg: bool) -> None:
                 recent_df = fetch_recently_listed_ipos(limit=15)
                 if not recent_df.empty:
                     rec_saved_at = save_cache(recent_key, recent_df)
+                    save_df_snapshot("ipo_recent_15.json", recent_df)
+        else:
+            _, recent_df, _ = load_df_snapshot("ipo_recent_15.json")
     elif refresh_ipo or (auto_bg and is_stale(rec_saved_at, refresh_mins)):
         trigger_background_refresh(
             job_key=recent_key,
@@ -1736,8 +1804,13 @@ def render_top_tabs() -> None:
                     top5_df = scan_top_trending_fno(horizon_days=int(fno_scan_h), top_n=5)
                     if not top5_df.empty:
                         fno_saved_at = save_cache(fno_cache_key, top5_df)
+                        save_df_snapshot("fno_top5_snapshot.json", top5_df)
             else:
-                st.info("Click **🔍 Refresh Top 5 F&O Scan** to scan the NSE F&O universe.")
+                snap_ts, top5_df, _ = load_df_snapshot("fno_top5_snapshot.json")
+                if top5_df.empty:
+                    st.info("Click **🔍 Refresh Top 5 F&O Scan** to scan the NSE F&O universe.")
+                else:
+                    st.caption(f"Restored Top 5 F&O scan from **{snap_ts}**")
         elif refresh_fno_scan or (auto_refresh and is_stale(fno_saved_at, refresh_minutes)):
             trigger_background_refresh(
                 job_key=fno_cache_key,
