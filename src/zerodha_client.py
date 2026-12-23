@@ -11,6 +11,8 @@ from dotenv import load_dotenv
 from kiteconnect import KiteConnect
 import pandas as pd
 
+from src.cloud_storage import load_json_doc, save_json_doc
+
 
 SESSION_FILE = Path(".kite_session.json")
 
@@ -52,17 +54,14 @@ def save_daily_session(api_key: str, access_token: str, user_name: str = "") -> 
         "access_token": access_token,
         "user_name": user_name,
     }
-    SESSION_FILE.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    save_json_doc("kite_session.json", payload)
 
 
 def load_daily_session(api_key: str) -> dict[str, str] | None:
-    if not SESSION_FILE.exists():
+    data = load_json_doc("kite_session.json", {})
+    if not isinstance(data, dict) or data.get("date") != date.today().isoformat():
         return None
-    try:
-        data = json.loads(SESSION_FILE.read_text(encoding="utf-8"))
-    except Exception:
-        return None
-    if data.get("date") != date.today().isoformat() or data.get("api_key") != api_key:
+    if api_key and data.get("api_key") != api_key:
         return None
     if not data.get("access_token"):
         return None
@@ -70,6 +69,7 @@ def load_daily_session(api_key: str) -> dict[str, str] | None:
 
 
 def clear_daily_session() -> None:
+    save_json_doc("kite_session.json", {})
     if SESSION_FILE.exists():
         SESSION_FILE.unlink()
 

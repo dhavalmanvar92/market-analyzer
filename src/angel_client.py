@@ -11,6 +11,8 @@ import pandas as pd
 import pyotp
 import requests
 
+from src.cloud_storage import load_json_doc, save_json_doc
+
 
 ANGEL_SESSION_FILE = Path(".angel_session.json")
 SCRIP_MASTER_CACHE = Path("data/cache/angel_scrip_master.json")
@@ -72,22 +74,18 @@ def save_angel_session(api_key: str, client_id: str, jwt_token: str, feed_token:
         "feed_token": feed_token,
         "user_name": user_name,
     }
-    ANGEL_SESSION_FILE.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    save_json_doc("angel_session.json", payload)
 
 
 def load_angel_session() -> dict[str, str] | None:
-    if not ANGEL_SESSION_FILE.exists():
-        return None
-    try:
-        data = json.loads(ANGEL_SESSION_FILE.read_text(encoding="utf-8"))
-        if data.get("date") == date.today().isoformat() and data.get("jwt_token") and data.get("api_key"):
-            return data
-    except Exception:
-        pass
+    data = load_json_doc("angel_session.json", {})
+    if isinstance(data, dict) and data.get("date") == date.today().isoformat() and data.get("jwt_token") and data.get("api_key"):
+        return data
     return None
 
 
 def clear_angel_session() -> None:
+    save_json_doc("angel_session.json", {})
     if ANGEL_SESSION_FILE.exists():
         ANGEL_SESSION_FILE.unlink()
 

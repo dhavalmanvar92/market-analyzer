@@ -64,6 +64,7 @@ from src.predictor import train_and_predict
 from src.screener import scan_event_opportunities
 from src.watchlist import (
     add_to_watchlist,
+    analyze_single_watchlist_share,
     compare_saved_predictions_live,
     delete_prediction_snapshot,
     load_prediction_log,
@@ -879,6 +880,44 @@ def _render_share_header(
     return sym, horizon_label
 
 
+def _format_watchlist_display(res_df: pd.DataFrame) -> pd.DataFrame:
+    latest_df = res_df[
+        [
+            "ticker",
+            "name",
+            "base_close",
+            "day_chg_pct",
+            "horizon_days",
+            "target_date",
+            "predicted_price",
+            "expected_ret_pct",
+            "low_80",
+            "high_80",
+            "signal",
+            "bullish_prob_pct",
+            "news_sentiment",
+            "updated_time",
+        ]
+    ].copy()
+    latest_df.columns = [
+        "Ticker",
+        "Company",
+        "Current Price",
+        "Day Chg %",
+        "Horizon (D)",
+        "Target Date",
+        "Predicted Price",
+        "Expected %",
+        "80% Low",
+        "80% High",
+        "Signal",
+        "Bullish Prob %",
+        "News Sentiment",
+        "Updated At",
+    ]
+    return latest_df
+
+
 def _render_watchlist_tab(refresh_mins: int, auto_bg: bool) -> None:
     st.markdown("#### ⭐ Watchlist & Prediction Tracker (Compare Predicted vs Actual)")
     st.caption(
@@ -921,25 +960,50 @@ def _render_watchlist_tab(refresh_mins: int, auto_bg: bool) -> None:
         wl_cache_key = f"watchlist_live_h{int(wl_horizon)}_{'_'.join(wl)}"
         saved_at, cached_wl = load_cache(wl_cache_key)
 
-        if cached_wl is None:
-            if refresh_wl:
-                with st.spinner(f"Loading live prices, news & {wl_horizon}D predictions for {len(wl)} watchlist shares..."):
-                    res_df, errs = run_watchlist_predictions(wl, horizon_days=int(wl_horizon), save_snapshot=False)
-                    saved_at = save_cache(wl_cache_key, {"res_df": res_df, "errs": errs})
-                    if not res_df.empty:
-                        save_df_snapshot("watchlist_live_snapshot.json", res_df, {"errs": errs})
+        if refresh_wl:
+            prog_bar = st.progress(0)
+            status_ph = st.empty()
+            st.markdown("##### 📋 All Watchlist Shares — Current Value & Live Predictions")
+            table_ph = st.empty()
+            ang_key_wl = st.session_state.get("angel_api_key", "")
+            ang_tok_wl = st.session_state.get("angel_jwt_token", "")
+            live_rows: list[dict] = []
+            errs: list[str] = []
+            total_w = len(wl)
+            for idx_w, raw_sym in enumerate(wl, start=1):
+                sym_clean = normalize_ticker(raw_sym)
+                status_ph.caption(f"⏳ Analyzing {idx_w} / {total_w}: **`{sym_clean}`** ...")
+                try:
+                    row_dict = analyze_single_watchlist_share(
+                        sym_clean,
+                        horizon_days=int(wl_horizon),
+                        ang_key=ang_key_wl,
+                        ang_tok=ang_tok_wl,
+                    )
+                    live_rows.append(row_dict)
+                    table_ph.dataframe(_format_watchlist_display(pd.DataFrame(live_rows)), use_container_width=True, hide_index=True)
+                except Exception as exc:
+                    errs.append(f"{sym_clean}: {exc}")
+                prog_bar.progress(idx_w / total_w)
+
+            status_ph.success(f"✅ Completed {len(live_rows)} / {total_w} shares.")
+            res_df = pd.DataFrame(live_rows)
+            saved_at = save_cache(wl_cache_key, {"res_df": res_df, "errs": errs})
+            if not res_df.empty:
+                save_df_snapshot("watchlist_live_snapshot.json", res_df, {"errs": errs})
+            st.session_state["wl_rendered_live"] = True
+        elif cached_wl is None:
+            snap_ts, snap_df, snap_extra = load_df_snapshot("watchlist_live_snapshot.json")
+            res_df = snap_df
+            errs = snap_extra.get("errs", [])
+            if res_df.empty:
+                st.info("Click **🔄 Refresh Watchlist Now** to analyze and fill your watchlist shares one by one.")
             else:
-                snap_ts, snap_df, snap_extra = load_df_snapshot("watchlist_live_snapshot.json")
-                res_df = snap_df
-                errs = snap_extra.get("errs", [])
-                if res_df.empty:
-                    st.info("Click **🔄 Refresh Watchlist Now** to load live predictions for your watchlist shares.")
-                else:
-                    st.caption(f"Restored Watchlist snapshot from **{snap_ts}**")
+                st.caption(f"Restored Watchlist snapshot from **{snap_ts}**")
         else:
             res_df = cached_wl.get("res_df", pd.DataFrame())
             errs = cached_wl.get("errs", [])
-            if refresh_wl or (auto_bg and is_stale(saved_at, refresh_mins)):
+            if auto_bg and is_stale(saved_at, refresh_mins):
                 trigger_background_refresh(
                     job_key=wl_cache_key,
                     fetch_fn=lambda: (
@@ -959,43 +1023,9 @@ def _render_watchlist_tab(refresh_mins: int, auto_bg: bool) -> None:
             st.session_state.pop("wl_cmp_cache", None)
             st.success(f"Saved {len(res_df)} predictions for today! Check back tomorrow evening to compare.")
 
-        if not res_df.empty:
+        if not st.session_state.pop("wl_rendered_live", False) and not res_df.empty:
             st.markdown("##### 📋 All Watchlist Shares — Current Value & Live Predictions")
-            latest_df = res_df[
-                [
-                    "ticker",
-                    "name",
-                    "base_close",
-                    "day_chg_pct",
-                    "horizon_days",
-                    "target_date",
-                    "predicted_price",
-                    "expected_ret_pct",
-                    "low_80",
-                    "high_80",
-                    "signal",
-                    "bullish_prob_pct",
-                    "news_sentiment",
-                    "updated_time",
-                ]
-            ].copy()
-            latest_df.columns = [
-                "Ticker",
-                "Company",
-                "Current Price",
-                "Day Chg %",
-                "Horizon (D)",
-                "Target Date",
-                "Predicted Price",
-                "Expected %",
-                "80% Low",
-                "80% High",
-                "Signal",
-                "Bullish Prob %",
-                "News Sentiment",
-                "Updated At",
-            ]
-            st.dataframe(latest_df, use_container_width=True, hide_index=True)
+            st.dataframe(_format_watchlist_display(res_df), use_container_width=True, hide_index=True)
 
     st.divider()
     st.markdown("##### 📊 Compare Saved Predictions vs Actual Market Price")
@@ -1013,12 +1043,24 @@ def _render_watchlist_tab(refresh_mins: int, auto_bg: bool) -> None:
             st.session_state.pop("wl_cmp_cache", None)
             st.rerun()
 
-    if refresh_cmp or "wl_cmp_cache" not in st.session_state:
+    if refresh_cmp:
         with st.spinner("Fetching actual closing prices for saved snapshots..."):
             cmp_df, summary = compare_saved_predictions_live(snapshots)
         st.session_state["wl_cmp_cache"] = (cmp_df, summary)
-    else:
+        if not cmp_df.empty:
+            save_df_snapshot("watchlist_cmp_snapshot.json", cmp_df, {"summary": summary})
+    elif "wl_cmp_cache" in st.session_state:
         cmp_df, summary = st.session_state["wl_cmp_cache"]
+    else:
+        _, cmp_df, cmp_extra = load_df_snapshot("watchlist_cmp_snapshot.json")
+        if not cmp_df.empty:
+            summary = cmp_extra.get("summary", {"total_saved": len(snapshots), "evaluated": 0, "direction_hit_rate": 0.0, "mean_abs_err_pct": 0.0})
+        else:
+            with st.spinner("Fetching actual closing prices for saved snapshots..."):
+                cmp_df, summary = compare_saved_predictions_live(snapshots)
+            if not cmp_df.empty:
+                save_df_snapshot("watchlist_cmp_snapshot.json", cmp_df, {"summary": summary})
+        st.session_state["wl_cmp_cache"] = (cmp_df, summary)
 
     s1, s2, s3, s4 = st.columns(4)
     s1.metric("Total Saved Predictions", summary["total_saved"])
@@ -1325,7 +1367,18 @@ def _render_zerodha_tab() -> None:
 
     if refresh_z or "zerodha_portfolio_cache" not in st.session_state:
         try:
-            st.session_state["zerodha_portfolio_cache"] = fetch_zerodha_portfolio(api_key, access_token)
+            port_data = fetch_zerodha_portfolio(api_key, access_token)
+            st.session_state["zerodha_portfolio_cache"] = port_data
+            save_json_doc(
+                "zerodha_portfolio_snapshot.json",
+                {
+                    "user_name": port_data["user_name"],
+                    "user_id": port_data["user_id"],
+                    "available_cash": port_data["available_cash"],
+                    "holdings": port_data["holdings"].to_dict(orient="records") if not port_data["holdings"].empty else [],
+                    "positions": port_data["positions"].to_dict(orient="records") if not port_data["positions"].empty else [],
+                },
+            )
         except Exception as exc:
             st.error(f"Session expired or fetch failed ({exc}). Please log in again.")
             clear_daily_session()

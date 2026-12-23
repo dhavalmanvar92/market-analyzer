@@ -111,6 +111,69 @@ def upsert_prediction_snapshots(new_rows: list[dict[str, Any]]) -> list[dict[str
     return merged
 
 
+def analyze_single_watchlist_share(
+    raw_t: str,
+    horizon_days: int = 1,
+    period: str = "2y",
+    ang_key: str = "",
+    ang_tok: str = "",
+) -> dict[str, Any]:
+    """Analyze a single watchlist share and return its prediction row."""
+    now_ts = datetime.now()
+    today_str = now_ts.strftime("%Y-%m-%d")
+    time_str = now_ts.strftime("%H:%M:%S")
+    t = normalize_ticker(raw_t)
+
+    info = fetch_stock_info(t)
+    df_raw = fetch_stock_history(t, period=period, interval="1d")
+    df_ind = add_technical_indicators(df_raw)
+    news = fetch_news_and_events(t, company_name=info["name"])
+    forecast = train_and_predict(
+        df_ind,
+        horizon=horizon_days,
+        weighted_sentiment=news["weighted_sentiment"],
+    )
+    live_close = float(forecast["last_close"])
+    pred_price = float(forecast["predicted_price"])
+    low_80 = float(forecast["low_80"])
+    high_80 = float(forecast["high_80"])
+    if ang_key and ang_tok:
+        try:
+            ang_res = fetch_angel_ltp(ang_key, ang_tok, t)
+            if ang_res.get("price") is not None and live_close > 0:
+                ratio = float(ang_res["price"]) / live_close
+                live_close = float(ang_res["price"])
+                pred_price *= ratio
+                low_80 *= ratio
+                high_80 *= ratio
+        except Exception:
+            pass
+
+    prev_close = info.get("previous_close") or (
+        float(df_raw["Close"].iloc[-2]) if len(df_raw) > 1 else live_close
+    )
+    day_chg_pct = ((live_close - prev_close) / prev_close * 100.0) if prev_close else 0.0
+    target_dt = pd.bdate_range(start=forecast["last_date"], periods=horizon_days + 1)[-1]
+    return {
+        "snapshot_date": today_str,
+        "updated_time": time_str,
+        "base_date": pd.Timestamp(forecast["last_date"]).strftime("%Y-%m-%d"),
+        "target_date": target_dt.strftime("%Y-%m-%d"),
+        "ticker": t,
+        "name": info["name"],
+        "horizon_days": int(horizon_days),
+        "base_close": round(live_close, 2),
+        "day_chg_pct": round(day_chg_pct, 2),
+        "predicted_price": round(pred_price, 2),
+        "expected_ret_pct": round(float(forecast["final_expected_ret"]) * 100.0, 2),
+        "low_80": round(low_80, 2),
+        "high_80": round(high_80, 2),
+        "signal": forecast["signal"],
+        "bullish_prob_pct": round(float(forecast["final_bullish_prob"]) * 100.0, 1),
+        "news_sentiment": news["sentiment_regime"],
+    }
+
+
 def run_watchlist_predictions(
     tickers: list[str],
     horizon_days: int = 1,
@@ -118,9 +181,6 @@ def run_watchlist_predictions(
     save_snapshot: bool = True,
 ) -> tuple[pd.DataFrame, list[str]]:
     """Run live ML + news prediction for every ticker in the watchlist and optionally save snapshot."""
-    now_ts = datetime.now()
-    today_str = now_ts.strftime("%Y-%m-%d")
-    time_str = now_ts.strftime("%H:%M:%S")
     results: list[dict[str, Any]] = []
     errors: list[str] = []
 
@@ -131,55 +191,10 @@ def run_watchlist_predictions(
     for raw_t in tickers:
         t = normalize_ticker(raw_t)
         try:
-            info = fetch_stock_info(t)
-            df_raw = fetch_stock_history(t, period=period, interval="1d")
-            df_ind = add_technical_indicators(df_raw)
-            news = fetch_news_and_events(t, company_name=info["name"])
-            forecast = train_and_predict(
-                df_ind,
-                horizon=horizon_days,
-                weighted_sentiment=news["weighted_sentiment"],
-            )
-            live_close = float(forecast["last_close"])
-            pred_price = float(forecast["predicted_price"])
-            low_80 = float(forecast["low_80"])
-            high_80 = float(forecast["high_80"])
-            if ang_key and ang_tok:
-                try:
-                    ang_res = fetch_angel_ltp(ang_key, ang_tok, t)
-                    if ang_res.get("price") is not None and live_close > 0:
-                        ratio = float(ang_res["price"]) / live_close
-                        live_close = float(ang_res["price"])
-                        pred_price *= ratio
-                        low_80 *= ratio
-                        high_80 *= ratio
-                except Exception:
-                    pass
-
-            prev_close = info.get("previous_close") or (
-                float(df_raw["Close"].iloc[-2]) if len(df_raw) > 1 else live_close
-            )
-            day_chg_pct = ((live_close - prev_close) / prev_close * 100.0) if prev_close else 0.0
-            target_dt = pd.bdate_range(start=forecast["last_date"], periods=horizon_days + 1)[-1]
             results.append(
-                {
-                    "snapshot_date": today_str,
-                    "updated_time": time_str,
-                    "base_date": pd.Timestamp(forecast["last_date"]).strftime("%Y-%m-%d"),
-                    "target_date": target_dt.strftime("%Y-%m-%d"),
-                    "ticker": t,
-                    "name": info["name"],
-                    "horizon_days": int(horizon_days),
-                    "base_close": round(live_close, 2),
-                    "day_chg_pct": round(day_chg_pct, 2),
-                    "predicted_price": round(pred_price, 2),
-                    "expected_ret_pct": round(float(forecast["final_expected_ret"]) * 100.0, 2),
-                    "low_80": round(low_80, 2),
-                    "high_80": round(high_80, 2),
-                    "signal": forecast["signal"],
-                    "bullish_prob_pct": round(float(forecast["final_bullish_prob"]) * 100.0, 1),
-                    "news_sentiment": news["sentiment_regime"],
-                }
+                analyze_single_watchlist_share(
+                    t, horizon_days=horizon_days, period=period, ang_key=ang_key, ang_tok=ang_tok
+                )
             )
         except Exception as exc:
             errors.append(f"{t}: {exc}")
