@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+import hashlib
 import os
 from pathlib import Path
 import pickle
@@ -15,7 +16,11 @@ _ACTIVE_JOBS: set[str] = set()
 
 
 def _safe_key(key: str) -> str:
-    return re.sub(r"[^a-zA-Z0-9_.-]+", "_", key)
+    cleaned = re.sub(r"[^a-zA-Z0-9_.-]+", "_", key)
+    if len(cleaned) > 80:
+        digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+        cleaned = f"{cleaned[:50]}_{digest}"
+    return cleaned
 
 
 def _cache_path(key: str) -> Path:
@@ -24,13 +29,16 @@ def _cache_path(key: str) -> Path:
 
 
 def save_cache(key: str, payload: Any) -> datetime:
-    """Atomically persist `(saved_at, payload)` to local disk cache."""
+    """Atomically persist `(saved_at, payload)` to local disk cache (never crashes on OS limits)."""
     now = datetime.now()
-    path = _cache_path(key)
-    tmp_path = path.with_suffix(".pkl.tmp")
-    with tmp_path.open("wb") as f:
-        pickle.dump({"saved_at": now, "payload": payload}, f, protocol=pickle.HIGHEST_PROTOCOL)
-    os.replace(tmp_path, path)
+    try:
+        path = _cache_path(key)
+        tmp_path = path.with_suffix(".pkl.tmp")
+        with tmp_path.open("wb") as f:
+            pickle.dump({"saved_at": now, "payload": payload}, f, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(tmp_path, path)
+    except OSError:
+        pass
     return now
 
 

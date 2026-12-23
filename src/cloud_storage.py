@@ -108,9 +108,12 @@ def load_json_doc(filename: str, default: Any) -> Any:
 
 def save_json_doc(filename: str, data: Any) -> None:
     """Save JSON document locally and sync to GitHub Gist (if configured)."""
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
     text = json.dumps(data, indent=2)
-    (DATA_DIR / filename).write_text(text, encoding="utf-8")
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        (DATA_DIR / filename).write_text(text, encoding="utf-8")
+    except OSError:
+        pass
 
     scache = _session_cache_dict()
     if scache is not None:
