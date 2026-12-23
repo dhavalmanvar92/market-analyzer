@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 
 from src.angel_client import fetch_angel_ltp, load_angel_session
+from src.cloud_storage import load_json_doc, save_json_doc
 from src.indicators import add_technical_indicators
 from src.market_data import fetch_stock_history, fetch_stock_info
 from src.news_events import fetch_news_and_events
@@ -511,18 +512,12 @@ def scan_top_trending_fno(horizon_days: int = 1, top_n: int = 5) -> pd.DataFrame
 
 
 def load_fno_prediction_log() -> list[dict[str, Any]]:
-    if not FNO_LOG_FILE.exists():
-        return []
-    try:
-        data = json.loads(FNO_LOG_FILE.read_text(encoding="utf-8"))
-        return data if isinstance(data, list) else []
-    except Exception:
-        return []
+    data = load_json_doc("fno_prediction_log.json", [])
+    return data if isinstance(data, list) else []
 
 
 def save_fno_prediction_log(entries: list[dict[str, Any]]) -> None:
-    FNO_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    FNO_LOG_FILE.write_text(json.dumps(entries, indent=2), encoding="utf-8")
+    save_json_doc("fno_prediction_log.json", entries)
 
 
 def upsert_fno_snapshots(new_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:

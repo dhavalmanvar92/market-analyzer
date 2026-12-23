@@ -15,6 +15,13 @@ from src.angel_client import (
     try_angel_auto_login,
 )
 from src.candlesticks import analyze_candle_status
+from src.cloud_storage import (
+    export_all_user_data,
+    import_all_user_data,
+    is_cloud_sync_enabled,
+    load_json_doc,
+    save_json_doc,
+)
 from src.event_impact import analyze_past_events_and_impact
 from src.fno_analysis import (
     FNO_PRESETS,
@@ -148,6 +155,10 @@ with st.sidebar:
         st.session_state.pop("selected_ticker", None)
     else:
         all_presets = list(dict.fromkeys(DEFAULT_NSE_TICKERS + FNO_PRESETS))
+        if "selected_ticker" not in st.session_state:
+            saved_prefs = load_json_doc("user_prefs.json", {})
+            if saved_prefs.get("last_ticker"):
+                st.session_state["selected_ticker"] = saved_prefs["last_ticker"]
         if "selected_ticker" in st.session_state:
             default_custom = st.session_state["selected_ticker"]
             default_idx = 1  # "Custom"
@@ -174,6 +185,11 @@ with st.sidebar:
 
     ticker = normalize_ticker(raw_ticker) if raw_ticker.strip() else None
     if ticker:
+        # Persist last selected share to user_prefs.json (synced to cloud if enabled)
+        prefs = load_json_doc("user_prefs.json", {})
+        if prefs.get("last_ticker") != ticker:
+            prefs["last_ticker"] = ticker
+            save_json_doc("user_prefs.json", prefs)
         st.caption(f"Resolved symbol: `{ticker}`")
         if st.button(f"⭐ Add {ticker} to Watchlist", use_container_width=True):
             add_to_watchlist(ticker)
@@ -210,6 +226,31 @@ with st.sidebar:
     if st.button("🔄 Refresh Now", use_container_width=True):
         st.session_state["force_refresh_once"] = True
         st.rerun()
+
+    st.divider()
+    st.header("☁️ Cloud Sync & Backup")
+    if is_cloud_sync_enabled():
+        st.success("GitHub Gist Cloud Sync: **Active**")
+    else:
+        st.caption(
+            "Add `GITHUB_TOKEN` & `GIST_ID` in Streamlit Secrets for automatic cloud persistence, "
+            "or use Download/Restore Backup below."
+        )
+    st.download_button(
+        "⬇️ Download Backup (.json)",
+        data=export_all_user_data(),
+        file_name="share_analyzer_backup.json",
+        mime="application/json",
+        use_container_width=True,
+    )
+    up_backup = st.file_uploader("Restore Backup (.json)", type=["json"], key="restore_backup_up")
+    if up_backup is not None:
+        try:
+            import_all_user_data(up_backup.getvalue().decode("utf-8"))
+            st.success("Backup restored!")
+            st.rerun()
+        except Exception as exc:
+            st.error(f"Restore failed: {exc}")
 
     st.divider()
     st.warning(

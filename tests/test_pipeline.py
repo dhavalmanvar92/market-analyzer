@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 
 from src.candlesticks import add_candlestick_features, analyze_candle_status
+from src.cloud_storage import export_all_user_data, import_all_user_data
 from src.event_impact import analyze_past_events_and_impact
 from src.fno_analysis import (
     black_scholes_greeks,
@@ -178,6 +179,12 @@ class TestPipeline(unittest.TestCase):
         summary = analyze_candle_status(out, ml_signal="Bullish", lookback=3)
         self.assertIn("Hammer", summary["latest_status"])
         self.assertIn("Confirms Bullish", summary["alignment"])
+
+    def test_cloud_backup_export_import(self) -> None:
+        raw = export_all_user_data()
+        self.assertIn("watchlist.json", raw)
+        self.assertIn("prediction_log.json", raw)
+        import_all_user_data(raw)
 
 
 if __name__ == "__main__":

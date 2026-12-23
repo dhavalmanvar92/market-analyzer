@@ -8,6 +8,7 @@ from typing import Any
 import pandas as pd
 
 from src.angel_client import fetch_angel_ltp, load_angel_session
+from src.cloud_storage import load_json_doc, save_json_doc
 from src.indicators import add_technical_indicators
 from src.market_data import fetch_stock_history, fetch_stock_info, normalize_ticker
 from src.news_events import fetch_news_and_events
@@ -25,21 +26,15 @@ def _ensure_data_dir() -> None:
 
 
 def load_watchlist() -> list[str]:
-    if not WATCHLIST_FILE.exists():
-        return list(DEFAULT_WATCHLIST)
-    try:
-        items = json.loads(WATCHLIST_FILE.read_text(encoding="utf-8"))
-        if isinstance(items, list):
-            return [normalize_ticker(str(x)) for x in items if str(x).strip()]
-    except Exception:
-        pass
+    items = load_json_doc("watchlist.json", list(DEFAULT_WATCHLIST))
+    if isinstance(items, list):
+        return [normalize_ticker(str(x)) for x in items if str(x).strip()]
     return list(DEFAULT_WATCHLIST)
 
 
 def save_watchlist(tickers: list[str]) -> list[str]:
-    _ensure_data_dir()
     cleaned = list(dict.fromkeys(normalize_ticker(t) for t in tickers if t.strip()))
-    WATCHLIST_FILE.write_text(json.dumps(cleaned, indent=2), encoding="utf-8")
+    save_json_doc("watchlist.json", cleaned)
     return cleaned
 
 
@@ -58,18 +53,12 @@ def remove_from_watchlist(ticker: str) -> list[str]:
 
 
 def load_prediction_log() -> list[dict[str, Any]]:
-    if not PREDICTION_LOG_FILE.exists():
-        return []
-    try:
-        data = json.loads(PREDICTION_LOG_FILE.read_text(encoding="utf-8"))
-        return data if isinstance(data, list) else []
-    except Exception:
-        return []
+    data = load_json_doc("prediction_log.json", [])
+    return data if isinstance(data, list) else []
 
 
 def save_prediction_log(entries: list[dict[str, Any]]) -> None:
-    _ensure_data_dir()
-    PREDICTION_LOG_FILE.write_text(json.dumps(entries, indent=2), encoding="utf-8")
+    save_json_doc("prediction_log.json", entries)
 
 
 def update_prediction_snapshot(
