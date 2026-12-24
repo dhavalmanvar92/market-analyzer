@@ -214,3 +214,72 @@ def analyze_candle_status(df_ind: pd.DataFrame, ml_signal: str = "Neutral / Side
         "alignment": alignment,
         "recent_table": pd.DataFrame(recent_rows),
     }
+
+
+def analyze_intraday_day_candles(df_ind: pd.DataFrame) -> dict[str, Any]:
+    """Analyze all candles of the latest trading day (VWAP/open trend + volume-weighted candle bias)."""
+    if df_ind is None or df_ind.empty:
+        return {
+            "day_candle_score": 0.0,
+            "day_bias": "Neutral",
+            "bull_candles": 0,
+            "bear_candles": 0,
+            "day_summary": "No intraday candle data",
+        }
+
+    idx_dates = pd.to_datetime(df_ind.index).date
+    latest_day = idx_dates[-1]
+    day_df = df_ind.loc[idx_dates == latest_day]
+    if day_df.empty:
+        day_df = df_ind.tail(15)
+
+    n = len(day_df)
+    bull_count = 0
+    bear_count = 0
+    weighted_sum = 0.0
+    weight_total = 0.0
+
+    for i, (_, row) in enumerate(day_df.iterrows()):
+        _, bias = _describe_row_patterns(row)
+        vol_r = float(row.get("volume_ratio", 1.0)) if pd.notna(row.get("volume_ratio", 1.0)) else 1.0
+        recency_w = 2.0 if i >= max(0, n - 6) else 1.0
+        w = max(0.5, min(vol_r, 3.0)) * recency_w
+        if "Bullish" in bias:
+            bull_count += 1
+            weighted_sum += w
+        elif "Bearish" in bias:
+            bear_count += 1
+            weighted_sum -= w
+        weight_total += w
+
+    candle_flow = (weighted_sum / weight_total) if weight_total > 0 else 0.0
+
+    day_open = float(day_df["Open"].iloc[0])
+    day_close = float(day_df["Close"].iloc[-1])
+    day_high = float(day_df["High"].max())
+    day_low = float(day_df["Low"].min())
+    vols = day_df["Volume"].astype(float).clip(lower=0.0)
+    if float(vols.sum()) > 0:
+        session_vwap = float((day_df["Close"].astype(float) * vols).sum() / vols.sum())
+    else:
+        session_vwap = 0.5 * (day_high + day_low)
+
+    above_open = 1.0 if day_close > day_open else (-1.0 if day_close < day_open else 0.0)
+    above_vwap = 1.0 if day_close > session_vwap else (-1.0 if day_close < session_vwap else 0.0)
+    range_pos = ((day_close - day_low) / max(day_high - day_low, 1e-6)) * 2.0 - 1.0  # -1..+1
+
+    raw_score = 0.45 * candle_flow + 0.25 * above_vwap + 0.15 * above_open + 0.15 * range_pos
+    day_score = float(max(-1.0, min(1.0, raw_score)))
+    day_bias = "Bullish" if day_score >= 0.18 else ("Bearish" if day_score <= -0.18 else "Neutral")
+
+    vwap_pos = "Above VWAP" if day_close >= session_vwap else "Below VWAP"
+    summary = f"{day_bias} Day ({bull_count}B / {bear_count}S candles, {vwap_pos} {session_vwap:,.1f})"
+
+    return {
+        "day_candle_score": round(day_score, 4),
+        "day_bias": day_bias,
+        "bull_candles": bull_count,
+        "bear_candles": bear_count,
+        "session_vwap": round(session_vwap, 2),
+        "day_summary": summary,
+    }

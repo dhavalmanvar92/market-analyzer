@@ -4,7 +4,7 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from src.candlesticks import add_candlestick_features, analyze_candle_status
+from src.candlesticks import add_candlestick_features, analyze_candle_status, analyze_intraday_day_candles
 from src.cloud_storage import export_all_user_data, import_all_user_data
 from src.event_impact import analyze_past_events_and_impact
 from src.fno_analysis import (
@@ -201,6 +201,10 @@ class TestPipeline(unittest.TestCase):
         summary = analyze_candle_status(out, ml_signal="Bullish", lookback=3)
         self.assertIn("Hammer", summary["latest_status"])
         self.assertIn("Confirms Bullish", summary["alignment"])
+        day_res = analyze_intraday_day_candles(out)
+        self.assertIn("day_candle_score", day_res)
+        self.assertGreaterEqual(day_res["day_candle_score"], -1.0)
+        self.assertLessEqual(day_res["day_candle_score"], 1.0)
 
     def test_cloud_backup_export_import(self) -> None:
         raw = export_all_user_data()

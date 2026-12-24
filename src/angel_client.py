@@ -343,3 +343,74 @@ def fetch_angel_history(
         return df if len(df) >= 30 else None
     except Exception:
         return None
+
+
+def fetch_angel_market_depth(
+    api_key: str,
+    jwt_token: str,
+    ticker: str,
+    expiry_date: Any = None,
+    strike: float | None = None,
+    option_type: str = "CE",
+) -> dict[str, Any]:
+    """Fetch live Angel One FULL market depth (total buy/sell requests, OI, VWAP, volume)."""
+    empty = {
+        "available": False,
+        "tot_buy_qty": 0,
+        "tot_sell_qty": 0,
+        "buy_sell_ratio": 1.0,
+        "order_imbalance": 0.0,
+        "open_interest": 0,
+        "vwap": 0.0,
+        "volume": 0,
+        "summary": "Order book unavailable",
+    }
+    if not api_key or not jwt_token:
+        return empty
+
+    try:
+        from SmartApi import SmartConnect
+
+        clean_tok = jwt_token.removeprefix("Bearer ").strip()
+        smart = SmartConnect(api_key=api_key.strip(), access_token=clean_tok)
+        idx = _load_scrip_index()
+
+        target_entry = None
+        if strike is not None and expiry_date is not None:
+            target_entry = _resolve_angel_option_entry(idx, ticker, expiry_date, strike, option_type)
+        if target_entry is None:
+            exch, sym = _resolve_angel_spot_key(ticker)
+            target_entry = idx.get(f"{exch}:{sym.upper()}")
+            if not target_entry and exch == "NSE" and ticker.upper().endswith(".NS"):
+                target_entry = idx.get(f"NSE:{ticker.upper()[:-3]}")
+        if not target_entry:
+            return empty
+
+        resp = smart.getMarketData("FULL", {target_entry["exchange"]: [target_entry["symboltoken"]]})
+        fetched = (resp or {}).get("data", {}).get("fetched", []) if resp and resp.get("status") else []
+        if not fetched:
+            return empty
+
+        item = fetched[0]
+        tot_buy = int(item.get("totBuyQuan") or 0)
+        tot_sell = int(item.get("totSellQuan") or 0)
+        total_req = tot_buy + tot_sell
+        imbalance = float((tot_buy - tot_sell) / total_req) if total_req > 0 else 0.0
+        ratio = float(tot_buy / max(tot_sell, 1)) if total_req > 0 else 1.0
+        oi = int(item.get("opnInterest") or 0)
+        vwap = float(item.get("avgPrice") or 0.0)
+        vol = int(item.get("tradeVolume") or 0)
+
+        return {
+            "available": True,
+            "tot_buy_qty": tot_buy,
+            "tot_sell_qty": tot_sell,
+            "buy_sell_ratio": round(ratio, 2),
+            "order_imbalance": round(imbalance, 4),
+            "open_interest": oi,
+            "vwap": round(vwap, 2),
+            "volume": vol,
+            "summary": f"Buy Req: {tot_buy:,} | Sell Req: {tot_sell:,} ({ratio:.2f}x)",
+        }
+    except Exception:
+        return empty

@@ -10,11 +10,12 @@ import streamlit as st
 from src.angel_client import (
     angel_login,
     clear_angel_session,
+    fetch_angel_market_depth,
     load_angel_credentials,
     load_angel_session,
     try_angel_auto_login,
 )
-from src.candlesticks import analyze_candle_status
+from src.candlesticks import analyze_candle_status, analyze_intraday_day_candles
 from src.cloud_storage import (
     export_all_user_data,
     import_all_user_data,
@@ -356,8 +357,11 @@ def _fetch_5m_fno_prediction_sync(
     target_ticker: str,
     cached_info: dict | None = None,
     cached_news: dict | None = None,
+    expiry_date: date | None = None,
+    strike: float | None = None,
+    option_type: str = "CE",
 ) -> dict:
-    """Fast 5-minute intraday candles, candle patterns, cached/live news & 5/10/15-min ML forecasts."""
+    """Fast 5-minute intraday candles, whole-day candle patterns, Angel One buy/sell depth, news & ML forecasts."""
     info = cached_info or fetch_stock_info(target_ticker)
     df_5m = fetch_stock_history(target_ticker, period="10d", interval="5m")
     df_5m_ind = add_technical_indicators(df_5m)
@@ -384,6 +388,17 @@ def _fetch_5m_fno_prediction_sync(
         fast_mode=True,
     )
     candle_5m = analyze_candle_status(df_5m_ind, ml_signal=forecast_5m["signal"], lookback=8)
+    day_candle = analyze_intraday_day_candles(df_5m_ind)
+    ang_key = st.session_state.get("angel_api_key", "")
+    ang_tok = st.session_state.get("angel_jwt_token", "")
+    market_depth = fetch_angel_market_depth(
+        ang_key,
+        ang_tok,
+        target_ticker,
+        expiry_date=expiry_date,
+        strike=strike,
+        option_type=option_type,
+    )
     return {
         "info": info,
         "df_5m_ind": df_5m_ind,
@@ -392,6 +407,8 @@ def _fetch_5m_fno_prediction_sync(
         "forecast_10m": forecast_10m,
         "forecast_15m": forecast_15m,
         "candle_5m": candle_5m,
+        "day_candle": day_candle,
+        "market_depth": market_depth,
     }
 
 
@@ -517,9 +534,14 @@ def _render_live_5m_fno_panel(
             )
 
         if predict_clicked:
-            with st.spinner(f"Running 5/10/15-min Candle + News/Events + ML predictions for {target_ticker}..."):
+            with st.spinner(f"Running Whole-Day Candle + Buy/Sell Depth + Events + ML for {target_ticker}..."):
                 bundle_5m = _fetch_5m_fno_prediction_sync(
-                    target_ticker, cached_info=info, cached_news=cached_news
+                    target_ticker,
+                    cached_info=info,
+                    cached_news=cached_news,
+                    expiry_date=sel_exp_dt,
+                    strike=strike,
+                    option_type=opt_type,
                 )
                 save_cache(key_5m, bundle_5m)
 
@@ -527,19 +549,39 @@ def _render_live_5m_fno_panel(
             f10 = bundle_5m.get("forecast_10m") or f5
             f15 = bundle_5m.get("forecast_15m") or f5
             c5 = bundle_5m["candle_5m"]
+            d_candle = bundle_5m.get("day_candle") or {"day_candle_score": 0.0, "day_summary": "N/A"}
+            m_depth = bundle_5m.get("market_depth") or {"order_imbalance": 0.0, "summary": "Order book unavailable"}
             n5 = bundle_5m["news_bundle"]
             cap_dt = now_ist()
             t5_dt = cap_dt + timedelta(minutes=5)
             t10_dt = cap_dt + timedelta(minutes=10)
             t15_dt = cap_dt + timedelta(minutes=15)
 
-            # Anchor predicted moves onto the exact live spot at click time (FROZEN until next Predict click)
-            pred_spot_5m = live_spot * (1.0 + float(f5["final_expected_ret"]))
-            pred_spot_10m = live_spot * (1.0 + float(f10["final_expected_ret"]))
-            pred_spot_15m = live_spot * (1.0 + float(f15["final_expected_ret"]))
-            atr_val = float(bundle_5m["df_5m_ind"]["atr_14"].iloc[-1]) if "atr_14" in bundle_5m["df_5m_ind"].columns else live_spot * 0.0015
+            # Fuse Whole-Day Candle Analysis + Angel One Buy/Sell Imbalance + Events into 5/10/15m spot returns
+            atr_val = float(bundle_5m["df_5m_ind"]["atr_14"].iloc[-1]) if "atr_14" in bundle_5m["df_5m_ind"].columns else live_spot * 0.0010
             if not np.isfinite(atr_val) or atr_val <= 0:
-                atr_val = live_spot * 0.0015
+                atr_val = live_spot * 0.0010
+            atr_pct_5m = atr_val / max(live_spot, 1.0)
+            day_score = float(d_candle.get("day_candle_score", 0.0))
+            ob_raw = float(m_depth.get("order_imbalance", 0.0))
+            ob_spot_dir = ob_raw if opt_type == "CE" else -ob_raw  # PE buying pressure = bearish underlying
+
+            def _fuse_ret(base_ret: float, h_bars: int) -> float:
+                scale = np.sqrt(h_bars)
+                day_nudge = day_score * 0.22 * atr_pct_5m * scale
+                ob_nudge = ob_spot_dir * 0.18 * atr_pct_5m * scale
+                cap = max(0.0002, 0.85 * atr_pct_5m * scale)
+                return float(np.clip(base_ret + day_nudge + ob_nudge, -cap, cap))
+
+            ret_5m = _fuse_ret(float(f5["final_expected_ret"]), 1)
+            ret_10m = _fuse_ret(float(f10["final_expected_ret"]), 2)
+            ret_15m = _fuse_ret(float(f15["final_expected_ret"]), 3)
+
+            # Anchor predicted moves onto the exact live spot at click time (FROZEN until next Predict click)
+            pred_spot_5m = live_spot * (1.0 + ret_5m)
+            pred_spot_10m = live_spot * (1.0 + ret_10m)
+            pred_spot_15m = live_spot * (1.0 + ret_15m)
+            fused_signal = "Bullish" if ret_5m > 0.00005 else ("Bearish" if ret_5m < -0.00005 else f5["signal"])
 
             frozen_iv = (ltp_res.get("iv") or iv_pct) / 100.0
             frozen_contract = build_recommended_fno_contract(
@@ -547,7 +589,7 @@ def _render_live_5m_fno_panel(
                 company_name=info["name"],
                 spot=live_spot,
                 predicted_price=pred_spot_5m,
-                signal=f5["signal"],
+                signal=fused_signal,
                 expiry_date=sel_exp_dt,
                 dte=dte,
                 hv_20=frozen_iv,
@@ -579,12 +621,14 @@ def _render_live_5m_fno_panel(
                 "pred_opt_15m": opt_15m_frozen,
                 "frozen_contract": frozen_contract,
                 "actuals": {},
-                "expected_ret": float(f5["final_expected_ret"]),
+                "expected_ret": float(ret_5m),
                 "bullish_prob": float(f5["final_bullish_prob"]),
-                "signal": f5["signal"],
+                "signal": fused_signal,
                 "candle_status": c5["latest_status"],
                 "candle_bias": c5["latest_bias"],
                 "alignment": c5["alignment"],
+                "day_summary": d_candle.get("day_summary", "N/A"),
+                "order_book_summary": m_depth.get("summary", "Order book unavailable"),
                 "vol_ratio": c5.get("volume_ratio", 1.0),
                 "news_regime": n5["sentiment_regime"],
                 "news_score": n5["weighted_sentiment"],
@@ -757,7 +801,8 @@ def _render_live_5m_fno_panel(
 
         st.caption(
             f"**5m Candle:** {pred_state['candle_status']} ({pred_state['candle_bias']}, Vol {pred_state['vol_ratio']:.2f}x) | "
-            f"**Alignment:** {pred_state['alignment']} | "
+            f"**Whole Day:** {pred_state.get('day_summary', 'N/A')} | "
+            f"**Angel Depth:** {pred_state.get('order_book_summary', 'N/A')} | "
             f"**News:** {pred_state['news_regime']} ({pred_state['news_score']:+.3f}) — _{pred_state['top_news']}_"
         )
 
