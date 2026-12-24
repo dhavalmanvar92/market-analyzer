@@ -206,13 +206,13 @@ def compute_fno_metrics(df_ind: pd.DataFrame, bars_per_day: int = 1) -> dict[str
 def black_scholes_greeks(
     spot: float,
     strike: float,
-    days_to_expiry: int,
+    days_to_expiry: float,
     volatility: float,
     risk_free_rate: float = 0.068,
     option_type: str = "CE",
 ) -> dict[str, float]:
     """Calculate Black-Scholes theoretical option price and Greeks."""
-    t = max(days_to_expiry, 1) / 365.0
+    t = max(float(days_to_expiry), 0.02) / 365.0
     sigma = max(volatility, 0.01)
     sqrt_t = math.sqrt(t)
 
@@ -254,7 +254,7 @@ def implied_volatility_from_price(
     market_price: float,
     spot: float,
     strike: float,
-    days_to_expiry: int,
+    days_to_expiry: float,
     option_type: str = "CE",
     fallback_vol: float = 0.20,
 ) -> float:
@@ -265,7 +265,7 @@ def implied_volatility_from_price(
     if market_price <= intrinsic + 0.5:
         return fallback_vol
 
-    lo, hi = 0.03, 1.50
+    lo, hi = 0.03, 2.00
     for _ in range(14):
         mid = 0.5 * (lo + hi)
         px = black_scholes_greeks(spot, strike, days_to_expiry, mid, option_type=option_type)["price"]
@@ -359,33 +359,39 @@ def build_recommended_fno_contract(
         option_type = "CE"
         option_label = "CE / PE (Neutral — Range Strategy)"
 
+    eff_dte = float(max(0, int(dte)))
+    if eff_dte <= 0.0:
+        now_dt = now_ist()
+        market_close = now_dt.replace(hour=15, minute=30, second=0, microsecond=0)
+        rem_hours = (market_close - now_dt).total_seconds() / 3600.0
+        eff_dte = float(np.clip(rem_hours / 24.0, 0.04, 0.30)) if rem_hours > 0 else 0.15
+
     vol = max(hv_20, 0.05)
     if current_option_ltp is not None and current_option_ltp > 0:
         vol = implied_volatility_from_price(
             market_price=float(current_option_ltp),
             spot=spot,
             strike=atm_strike,
-            days_to_expiry=max(1, int(dte)),
+            days_to_expiry=eff_dte,
             option_type=option_type,
             fallback_vol=vol,
         )
     greeks_now = black_scholes_greeks(
         spot=spot,
         strike=atm_strike,
-        days_to_expiry=max(1, int(dte)),
+        days_to_expiry=eff_dte,
         volatility=vol,
         option_type=option_type,
     )
+    next_dte = max(0.02, eff_dte - (max(1, int(horizon_mins)) / 1440.0))
     greeks_next = black_scholes_greeks(
         spot=predicted_price,
         strike=atm_strike,
-        days_to_expiry=max(1, int(dte)),
+        days_to_expiry=next_dte,
         volatility=vol,
         option_type=option_type,
     )
-    # Include `horizon_mins` minutes of theta decay on top of BS spot-move repricing
-    theta_step = greeks_now["theta_daily"] * (max(1, int(horizon_mins)) / 1440.0)
-    bs_delta_change = (greeks_next["price"] - greeks_now["price"]) + theta_step
+    bs_delta_change = greeks_next["price"] - greeks_now["price"]
 
     opt_price_now = float(current_option_ltp) if (current_option_ltp is not None and current_option_ltp > 0) else greeks_now["price"]
     opt_price_pred = max(0.05, round(opt_price_now + bs_delta_change, 2))
@@ -404,12 +410,11 @@ def build_recommended_fno_contract(
             g_t = black_scholes_greeks(
                 spot=target_spot,
                 strike=atm_strike,
-                days_to_expiry=max(1, int(dte)),
+                days_to_expiry=max(0.02, eff_dte - (mins / 1440.0)),
                 volatility=vol,
                 option_type=option_type,
             )
-            th = greeks_now["theta_daily"] * (mins / 1440.0)
-            px = max(0.05, round(opt_price_now + (g_t["price"] - greeks_now["price"]) + th, 2))
+            px = max(0.05, round(opt_price_now + (g_t["price"] - greeks_now["price"]), 2))
             pct = ((px - opt_price_now) / opt_price_now * 100.0) if opt_price_now > 0 else 0.0
             return px, f"{px:,.2f} ({pct:+.2f}%)"
 

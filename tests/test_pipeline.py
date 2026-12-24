@@ -118,6 +118,24 @@ class TestPipeline(unittest.TestCase):
             current_option_ltp=35.0,
         )
         self.assertEqual(contract["Strike Price"], 1240.0)
+
+        exp_day_contract = build_recommended_fno_contract(
+            ticker="^NSEBANK",
+            company_name="Nifty Bank",
+            spot=62900.0,
+            predicted_price=62930.0,
+            signal="Bullish",
+            expiry_date=date(2026, 12, 24),
+            dte=0,
+            hv_20=0.20,
+            strike_override=62900.0,
+            option_type_override="CE",
+            current_option_ltp=150.0,
+            predicted_price_10m=62945.0,
+            predicted_price_15m=62955.0,
+        )
+        self.assertEqual(exp_day_contract["Option Price (Now)"], 150.0)
+        self.assertIn("Next 5m Option", exp_day_contract)
         self.assertIn("CE", contract["Option Type"])
         self.assertEqual(contract["Contract"], "RELIANCE26DEC1240CE")
         self.assertEqual(contract["Option Price (Now)"], 35.0)

@@ -280,20 +280,28 @@ def train_and_predict(
         sum(model_cls_probs[k] * cls_weights.get(k, 1.0 / len(model_cls_probs)) for k in model_cls_probs)
     )
 
-    # Shrink raw ML return by out-of-sample directional edge to reduce overfitting noise
-    shrinkage = float(np.clip((dir_accuracy - 0.45) * 4.0, 0.25, 0.85))
+    # Shrink raw ML return by out-of-sample directional edge; intraday bars use tighter bounds
+    is_intraday = bars_per_day >= 10
+    if is_intraday:
+        shrinkage = float(np.clip((dir_accuracy - 0.48) * 3.0, 0.08, 0.45))
+    else:
+        shrinkage = float(np.clip((dir_accuracy - 0.45) * 4.0, 0.25, 0.85))
     ml_expected_ret_shrunk = ml_expected_ret * shrinkage
 
-    # Blend live news/event sentiment + volume-confirmed candle pressure, and clamp outliers to 1.5*ATR
-    sentiment_ret_nudge = float(weighted_sentiment) * 0.003 * np.sqrt(horizon) * float(event_sensitivity)
+    # Blend live news/event sentiment + volume-confirmed candle pressure, scaled to bar timeframe
+    sent_scale = (0.10 * atr_pct) if is_intraday else 0.003
+    sentiment_ret_nudge = float(weighted_sentiment) * sent_scale * np.sqrt(horizon) * float(event_sensitivity)
     sentiment_prob_nudge = float(weighted_sentiment) * 0.07 * float(event_sensitivity)
 
     candle_vol = float(latest_row["candle_vol_score"].iloc[0]) if "candle_vol_score" in latest_row else 0.0
     candle_norm = float(np.clip(candle_vol / 4.0, -1.0, 1.0))
-    candle_ret_nudge = candle_norm * 0.10 * atr_pct * np.sqrt(horizon)
+    candle_scale = 0.06 if is_intraday else 0.10
+    candle_ret_nudge = candle_norm * candle_scale * atr_pct * np.sqrt(horizon)
     candle_prob_nudge = candle_norm * 0.04
 
-    max_ret_cap = max(0.002, 1.5 * atr_pct * np.sqrt(horizon))
+    cap_mult = 0.75 if is_intraday else 1.5
+    cap_floor = 0.0002 if is_intraday else 0.002
+    max_ret_cap = max(cap_floor, cap_mult * atr_pct * np.sqrt(horizon))
     final_expected_ret = float(
         np.clip(ml_expected_ret_shrunk + sentiment_ret_nudge + candle_ret_nudge, -max_ret_cap, max_ret_cap)
     )
