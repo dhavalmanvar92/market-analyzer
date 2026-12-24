@@ -280,18 +280,22 @@ def train_and_predict(
         sum(model_cls_probs[k] * cls_weights.get(k, 1.0 / len(model_cls_probs)) for k in model_cls_probs)
     )
 
-    # Blend live news/event sentiment + volume-confirmed candle pressure, and clamp outliers to 3*ATR
-    sentiment_ret_nudge = float(weighted_sentiment) * 0.004 * np.sqrt(horizon) * float(event_sensitivity)
-    sentiment_prob_nudge = float(weighted_sentiment) * 0.08 * float(event_sensitivity)
+    # Shrink raw ML return by out-of-sample directional edge to reduce overfitting noise
+    shrinkage = float(np.clip((dir_accuracy - 0.45) * 4.0, 0.25, 0.85))
+    ml_expected_ret_shrunk = ml_expected_ret * shrinkage
+
+    # Blend live news/event sentiment + volume-confirmed candle pressure, and clamp outliers to 1.5*ATR
+    sentiment_ret_nudge = float(weighted_sentiment) * 0.003 * np.sqrt(horizon) * float(event_sensitivity)
+    sentiment_prob_nudge = float(weighted_sentiment) * 0.07 * float(event_sensitivity)
 
     candle_vol = float(latest_row["candle_vol_score"].iloc[0]) if "candle_vol_score" in latest_row else 0.0
     candle_norm = float(np.clip(candle_vol / 4.0, -1.0, 1.0))
-    candle_ret_nudge = candle_norm * 0.15 * atr_pct * np.sqrt(horizon)
+    candle_ret_nudge = candle_norm * 0.10 * atr_pct * np.sqrt(horizon)
     candle_prob_nudge = candle_norm * 0.04
 
-    max_ret_cap = max(0.003, 3.0 * atr_pct * np.sqrt(horizon))
+    max_ret_cap = max(0.002, 1.5 * atr_pct * np.sqrt(horizon))
     final_expected_ret = float(
-        np.clip(ml_expected_ret + sentiment_ret_nudge + candle_ret_nudge, -max_ret_cap, max_ret_cap)
+        np.clip(ml_expected_ret_shrunk + sentiment_ret_nudge + candle_ret_nudge, -max_ret_cap, max_ret_cap)
     )
     final_bullish_prob = float(
         np.clip(ml_bullish_prob + sentiment_prob_nudge + candle_prob_nudge, 0.05, 0.95)

@@ -12,6 +12,7 @@ from src.fno_analysis import (
     build_recommended_fno_contract,
     compute_fno_metrics,
     get_indian_fno_expiries,
+    implied_volatility_from_price,
     suggest_fno_strategy,
 )
 from src.indicators import add_technical_indicators
@@ -85,6 +86,9 @@ class TestPipeline(unittest.TestCase):
         self.assertGreater(ce["delta"], 0.4)
         self.assertLess(pe["delta"], 0.0)
         self.assertLess(ce["theta_daily"], 0.0)
+
+        solved_iv = implied_volatility_from_price(ce["price"], 2500.0, 2500.0, 14, "CE")
+        self.assertAlmostEqual(solved_iv, 0.22, delta=0.01)
 
         strat = suggest_fno_strategy("Bullish", "High Volatility")
         self.assertIn("Bull Put Spread", strat["strategy"])

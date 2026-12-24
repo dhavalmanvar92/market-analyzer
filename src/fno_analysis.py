@@ -250,6 +250,32 @@ def black_scholes_greeks(
     }
 
 
+def implied_volatility_from_price(
+    market_price: float,
+    spot: float,
+    strike: float,
+    days_to_expiry: int,
+    option_type: str = "CE",
+    fallback_vol: float = 0.20,
+) -> float:
+    """Solve for market Implied Volatility from live option LTP using fast bisection."""
+    if market_price <= 0 or spot <= 0 or strike <= 0:
+        return fallback_vol
+    intrinsic = max(0.0, spot - strike) if option_type.upper() in ("CE", "CALL", "C") else max(0.0, strike - spot)
+    if market_price <= intrinsic + 0.5:
+        return fallback_vol
+
+    lo, hi = 0.03, 1.50
+    for _ in range(14):
+        mid = 0.5 * (lo + hi)
+        px = black_scholes_greeks(spot, strike, days_to_expiry, mid, option_type=option_type)["price"]
+        if px < market_price:
+            lo = mid
+        else:
+            hi = mid
+    return round(0.5 * (lo + hi), 4)
+
+
 def suggest_fno_strategy(signal: str, vol_regime: str) -> dict[str, str]:
     """Map ML directional signal + volatility regime to a risk-defined F&O strategy idea."""
     if signal == "Bullish":
@@ -334,6 +360,15 @@ def build_recommended_fno_contract(
         option_label = "CE / PE (Neutral — Range Strategy)"
 
     vol = max(hv_20, 0.05)
+    if current_option_ltp is not None and current_option_ltp > 0:
+        vol = implied_volatility_from_price(
+            market_price=float(current_option_ltp),
+            spot=spot,
+            strike=atm_strike,
+            days_to_expiry=max(1, int(dte)),
+            option_type=option_type,
+            fallback_vol=vol,
+        )
     greeks_now = black_scholes_greeks(
         spot=spot,
         strike=atm_strike,
