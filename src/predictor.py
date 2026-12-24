@@ -12,6 +12,7 @@ from sklearn.ensemble import (
 from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.metrics import accuracy_score, mean_absolute_error, mean_squared_error
 from sklearn.model_selection import TimeSeriesSplit
+from sklearn.neural_network import MLPClassifier, MLPRegressor
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
@@ -26,9 +27,11 @@ FEATURE_COLUMNS = [
     "close_sma50_ratio",
     "sma20_sma50_ratio",
     "rsi_14",
+    "rsi_slope_3",
     "macd",
     "macd_signal",
     "macd_hist",
+    "macd_hist_slope",
     "bb_width",
     "bb_pos",
     "atr_pct",
@@ -45,6 +48,11 @@ FEATURE_COLUMNS = [
     "upper_wick_ratio",
     "lower_wick_ratio",
     "candle_pattern_score",
+    "candle_score_3bar",
+    "candle_vol_score",
+    "wick_imbalance",
+    "close_pos_in_range",
+    "candle_streak",
     "pat_doji",
     "pat_inside_bar",
     "day_of_week",
@@ -55,7 +63,24 @@ FEATURE_COLUMNS = [
 def _build_regressors(random_state: int = 42, fast_mode: bool = False) -> list[tuple[str, Any]]:
     n_est = 60 if fast_mode else 150
     max_it = 80 if fast_mode else 150
+    mlp_layers = (32, 16) if fast_mode else (64, 32)
     return [
+        (
+            "DeepMLP",
+            make_pipeline(
+                StandardScaler(),
+                MLPRegressor(
+                    hidden_layer_sizes=mlp_layers,
+                    activation="relu",
+                    solver="adam",
+                    alpha=0.02,
+                    max_iter=180 if fast_mode else 300,
+                    early_stopping=True,
+                    n_iter_no_change=10,
+                    random_state=random_state,
+                ),
+            ),
+        ),
         (
             "HistGradientBoosting",
             HistGradientBoostingRegressor(
@@ -75,7 +100,24 @@ def _build_regressors(random_state: int = 42, fast_mode: bool = False) -> list[t
 def _build_classifiers(random_state: int = 42, fast_mode: bool = False) -> list[tuple[str, Any]]:
     n_est = 60 if fast_mode else 150
     max_it = 80 if fast_mode else 150
+    mlp_layers = (32, 16) if fast_mode else (64, 32)
     return [
+        (
+            "DeepMLP",
+            make_pipeline(
+                StandardScaler(),
+                MLPClassifier(
+                    hidden_layer_sizes=mlp_layers,
+                    activation="relu",
+                    solver="adam",
+                    alpha=0.02,
+                    max_iter=180 if fast_mode else 300,
+                    early_stopping=True,
+                    n_iter_no_change=10,
+                    random_state=random_state,
+                ),
+            ),
+        ),
         (
             "HistGradientBoosting",
             HistGradientBoostingClassifier(
@@ -132,7 +174,7 @@ def train_and_predict(
     y_reg = train_df["target_ret"]
     y_cls = train_df["target_dir"]
 
-    # Walk-forward out-of-sample evaluation
+    # Walk-forward out-of-sample evaluation (tracking per-model performance for smart weighting)
     tscv = TimeSeriesSplit(n_splits=3 if fast_mode else 5)
     oos_dates: list[pd.Timestamp] = []
     oos_actual_ret: list[float] = []
@@ -140,21 +182,28 @@ def train_and_predict(
     oos_actual_dir: list[int] = []
     oos_pred_dir: list[int] = []
 
+    per_model_reg_preds: dict[str, list[float]] = {}
+    per_model_cls_probs: dict[str, list[float]] = {}
+
     for train_idx, test_idx in tscv.split(X):
         X_tr, X_te = X.iloc[train_idx], X.iloc[test_idx]
         y_reg_tr, y_reg_te = y_reg.iloc[train_idx], y_reg.iloc[test_idx]
         y_cls_tr, y_cls_te = y_cls.iloc[train_idx], y_cls.iloc[test_idx]
 
         fold_reg_preds = []
-        for _, model in _build_regressors(fast_mode=fast_mode):
+        for m_name, model in _build_regressors(fast_mode=fast_mode):
             model.fit(X_tr, y_reg_tr)
-            fold_reg_preds.append(model.predict(X_te))
+            p_r = model.predict(X_te)
+            fold_reg_preds.append(p_r)
+            per_model_reg_preds.setdefault(m_name, []).extend(p_r.tolist())
         avg_reg_pred = np.mean(fold_reg_preds, axis=0)
 
         fold_cls_probs = []
-        for _, clf in _build_classifiers(fast_mode=fast_mode):
+        for c_name, clf in _build_classifiers(fast_mode=fast_mode):
             clf.fit(X_tr, y_cls_tr)
-            fold_cls_probs.append(clf.predict_proba(X_te)[:, 1])
+            p_c = clf.predict_proba(X_te)[:, 1]
+            fold_cls_probs.append(p_c)
+            per_model_cls_probs.setdefault(c_name, []).extend(p_c.tolist())
         avg_cls_prob = np.mean(fold_cls_probs, axis=0)
         avg_cls_pred = (avg_cls_prob >= 0.5).astype(int)
 
@@ -163,6 +212,21 @@ def train_and_predict(
         oos_pred_ret.extend(avg_reg_pred.tolist())
         oos_actual_dir.extend(y_cls_te.values.tolist())
         oos_pred_dir.extend(avg_cls_pred.tolist())
+
+    # Compute walk-forward performance weights per model
+    reg_weights: dict[str, float] = {}
+    for m_name, preds_list in per_model_reg_preds.items():
+        m_rmse = float(np.sqrt(mean_squared_error(oos_actual_ret, preds_list)))
+        reg_weights[m_name] = 1.0 / max(m_rmse, 1e-6)
+    reg_w_sum = sum(reg_weights.values()) or 1.0
+    reg_weights = {k: v / reg_w_sum for k, v in reg_weights.items()}
+
+    cls_weights: dict[str, float] = {}
+    for c_name, probs_list in per_model_cls_probs.items():
+        c_acc = float(accuracy_score(oos_actual_dir, (np.array(probs_list) >= 0.5).astype(int)))
+        cls_weights[c_name] = max(0.05, c_acc - 0.35)
+    cls_w_sum = sum(cls_weights.values()) or 1.0
+    cls_weights = {k: v / cls_w_sum for k, v in cls_weights.items()}
 
     oos_df = pd.DataFrame(
         {
@@ -209,16 +273,29 @@ def train_and_predict(
         clf.fit(X, y_cls)
         model_cls_probs[name] = float(clf.predict_proba(X_latest)[0, 1])
 
-    ml_expected_ret = float(np.mean(list(model_reg_outputs.values())))
-    ml_bullish_prob = float(np.mean(list(model_cls_probs.values())))
+    ml_expected_ret = float(
+        sum(model_reg_outputs[k] * reg_weights.get(k, 1.0 / len(model_reg_outputs)) for k in model_reg_outputs)
+    )
+    ml_bullish_prob = float(
+        sum(model_cls_probs[k] * cls_weights.get(k, 1.0 / len(model_cls_probs)) for k in model_cls_probs)
+    )
 
-    # Blend live news/event sentiment conservatively, scaled by this stock's measured historical sensitivity
-    # weighted_sentiment is in [-1, 1], event_sensitivity in [0.6, 1.8]
+    # Blend live news/event sentiment + volume-confirmed candle pressure, and clamp outliers to 3*ATR
     sentiment_ret_nudge = float(weighted_sentiment) * 0.004 * np.sqrt(horizon) * float(event_sensitivity)
     sentiment_prob_nudge = float(weighted_sentiment) * 0.08 * float(event_sensitivity)
 
-    final_expected_ret = ml_expected_ret + sentiment_ret_nudge
-    final_bullish_prob = float(np.clip(ml_bullish_prob + sentiment_prob_nudge, 0.05, 0.95))
+    candle_vol = float(latest_row["candle_vol_score"].iloc[0]) if "candle_vol_score" in latest_row else 0.0
+    candle_norm = float(np.clip(candle_vol / 4.0, -1.0, 1.0))
+    candle_ret_nudge = candle_norm * 0.15 * atr_pct * np.sqrt(horizon)
+    candle_prob_nudge = candle_norm * 0.04
+
+    max_ret_cap = max(0.003, 3.0 * atr_pct * np.sqrt(horizon))
+    final_expected_ret = float(
+        np.clip(ml_expected_ret + sentiment_ret_nudge + candle_ret_nudge, -max_ret_cap, max_ret_cap)
+    )
+    final_bullish_prob = float(
+        np.clip(ml_bullish_prob + sentiment_prob_nudge + candle_prob_nudge, 0.05, 0.95)
+    )
 
     # Confidence interval from out-of-sample RMSE and ATR volatility floor
     vol_band = max(rmse, atr_pct * np.sqrt(horizon))

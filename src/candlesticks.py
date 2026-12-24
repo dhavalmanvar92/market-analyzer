@@ -85,6 +85,28 @@ def add_candlestick_features(df: pd.DataFrame) -> pd.DataFrame:
         + is_evening_star.astype(float) * 2.0
     )
     out["candle_pattern_score"] = (bull_score - bear_score).clip(-3.0, 3.0)
+
+    # Multi-bar candle price-action & volume confirmation features
+    out["wick_imbalance"] = (out["lower_wick_ratio"] - out["upper_wick_ratio"]).clip(-1.0, 1.0)
+    out["close_pos_in_range"] = ((c - l) / candle_range).fillna(0.5).clip(0.0, 1.0)
+    out["candle_score_3bar"] = out["candle_pattern_score"].rolling(3).sum().fillna(0.0).clip(-6.0, 6.0)
+
+    vol_mult = out["volume_ratio"].clip(0.5, 3.0) if "volume_ratio" in out.columns else 1.0
+    out["candle_vol_score"] = (out["candle_pattern_score"] * vol_mult).clip(-6.0, 6.0)
+
+    # Signed consecutive green/red candle streak (capped at +/-5)
+    dir_sign = np.sign(body).fillna(0.0)
+    streaks = []
+    cur = 0.0
+    for s in dir_sign:
+        if s > 0:
+            cur = cur + 1.0 if cur > 0 else 1.0
+        elif s < 0:
+            cur = cur - 1.0 if cur < 0 else -1.0
+        else:
+            cur = 0.0
+        streaks.append(max(-5.0, min(5.0, cur)))
+    out["candle_streak"] = streaks
     return out
 
 

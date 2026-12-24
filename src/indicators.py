@@ -37,11 +37,13 @@ def add_technical_indicators(df: pd.DataFrame) -> pd.DataFrame:
     avg_loss = loss.ewm(alpha=1 / 14, adjust=False).mean()
     rs = avg_gain / avg_loss.replace(0, np.nan)
     out["rsi_14"] = 100.0 - (100.0 / (1.0 + rs))
+    out["rsi_slope_3"] = out["rsi_14"].diff(3).fillna(0.0)
 
     # MACD (12, 26, 9)
     out["macd"] = out["ema_12"] - out["ema_26"]
     out["macd_signal"] = out["macd"].ewm(span=9, adjust=False).mean()
     out["macd_hist"] = out["macd"] - out["macd_signal"]
+    out["macd_hist_slope"] = out["macd_hist"].diff(1).fillna(0.0)
 
     # Bollinger Bands (20, 2)
     bb_std = close.rolling(20).std()
