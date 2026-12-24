@@ -207,12 +207,16 @@ def fetch_stock_info(ticker: str) -> dict[str, Any]:
 
     recent_events.sort(key=lambda x: x["date"], reverse=True)
 
+    is_indian_sym = ticker.upper().endswith((".NS", ".BO")) or ticker.upper() in ("^NSEI", "^NSEBANK", "^BSESN")
+    raw_curr = str(_safe_get(info, "currency", default="") or "").strip().upper()
+    resolved_curr = "INR" if (is_indian_sym or not raw_curr) else raw_curr
+
     return {
         "ticker": ticker,
         "name": _safe_get(info, "longName", "shortName", default=ticker),
         "sector": _safe_get(info, "sector", default="N/A"),
         "industry": _safe_get(info, "industry", default="N/A"),
-        "currency": _safe_get(info, "currency", default="INR" if ticker.endswith((".NS", ".BO")) else "USD"),
+        "currency": resolved_curr,
         "current_price": current_price,
         "previous_close": previous_close,
         "day_high": _safe_get(info, "dayHigh", "regularMarketDayHigh"),

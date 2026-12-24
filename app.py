@@ -262,6 +262,16 @@ with st.sidebar:
     )
 
 
+def _currency_symbol(target_ticker: str, info: dict) -> tuple[str, str]:
+    """Return `(currency_code, symbol)` defaulting Indian NSE/BSE/index symbols to INR (₹)."""
+    t = (target_ticker or "").upper()
+    is_indian = t.endswith((".NS", ".BO")) or t in ("^NSEI", "^NSEBANK", "^BSESN")
+    curr = str(info.get("currency") or "").strip().upper()
+    if is_indian or not curr:
+        return "INR", "₹"
+    return curr, ("₹" if curr == "INR" else "$")
+
+
 def _format_large_num(val: float | None, currency: str) -> str:
     if val is None:
         return "N/A"
@@ -820,8 +830,7 @@ def _render_share_header(
     news_bundle = bundle["news_bundle"]
     forecast = bundle["forecast"]
 
-    currency = info.get("currency", "INR")
-    sym = "₹" if currency == "INR" else "$"
+    currency, sym = _currency_symbol(target_ticker, info)
     last_close = float(forecast["last_close"])
     pred_price_hdr = float(forecast["predicted_price"])
     low_80_hdr = float(forecast["low_80"])
@@ -1053,10 +1062,17 @@ def _render_watchlist_tab(refresh_mins: int, auto_bg: bool) -> None:
         cmp_df, summary = st.session_state["wl_cmp_cache"]
     else:
         _, cmp_df, cmp_extra = load_df_snapshot("watchlist_cmp_snapshot.json")
-        if not cmp_df.empty:
+        today_str = datetime.now().strftime("%Y-%m-%d")
+        needs_live_recheck = (
+            not cmp_df.empty
+            and "Status" in cmp_df.columns
+            and "Target Date" in cmp_df.columns
+            and ((cmp_df["Target Date"].astype(str) <= today_str) & cmp_df["Status"].astype(str).str.contains("Waiting")).any()
+        )
+        if not cmp_df.empty and not needs_live_recheck:
             summary = cmp_extra.get("summary", {"total_saved": len(snapshots), "evaluated": 0, "direction_hit_rate": 0.0, "mean_abs_err_pct": 0.0})
         else:
-            with st.spinner("Fetching actual closing prices for saved snapshots..."):
+            with st.spinner("Fetching actual / live prices for saved snapshots..."):
                 cmp_df, summary = compare_saved_predictions_live(snapshots)
             if not cmp_df.empty:
                 save_df_snapshot("watchlist_cmp_snapshot.json", cmp_df, {"summary": summary})
@@ -1673,7 +1689,7 @@ def render_top_tabs() -> None:
             df_ind = share_bundle["df_ind"]
             forecast = share_bundle["forecast"]
             fno = share_bundle["fno"]
-            sym = "₹" if info.get("currency", "INR") == "INR" else "$"
+            _, sym = _currency_symbol(ticker, info)
             last_close = forecast["last_close"]
 
             st.caption(f"Currently analyzing F&O & Candlestick setup for **{info['name']} (`{ticker}`, `{interval}` candles)**")
@@ -2109,8 +2125,7 @@ def render_top_tabs() -> None:
         else:
             df_ind = share_bundle["df_ind"]
             info = share_bundle["info"]
-            currency = info.get("currency", "INR")
-            sym = "₹" if currency == "INR" else "$"
+            currency, sym = _currency_symbol(ticker, info)
 
             sub_df = df_ind.tail(120)
             fig_ind = make_subplots(
