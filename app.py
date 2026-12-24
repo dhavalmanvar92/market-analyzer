@@ -683,17 +683,19 @@ def _render_live_5m_fno_panel(
             same_dir = ((pred_val - base_val) >= 0 and (act_val - base_val) >= 0) or (
                 (pred_val - base_val) < 0 and (act_val - base_val) < 0
             )
-            if same_dir or err_pct <= tol_pct:
-                return f"{pred_val:,.2f} ✅ (Act: {act_val:,.2f})", "green"
-            return f"{pred_val:,.2f} ❌ (Act: {act_val:,.2f})", "red"
+            # Green ONLY if within strict price error tolerance AND (same direction or very tight hit <= 1/3 tolerance)
+            is_green = (err_pct <= tol_pct) and (same_dir or err_pct <= (tol_pct / 3.0))
+            if is_green:
+                return f"{pred_val:,.2f} ✅ (Act: {act_val:,.2f} | {err_pct*100:.2f}%)", "green"
+            return f"{pred_val:,.2f} ❌ (Act: {act_val:,.2f} | {err_pct*100:.2f}%)", "red"
 
         s5_txt, s5_clr = _eval_cell(l_spot, p_spot, actuals.get("5m", {}).get("spot"), tol_pct=0.0015)
         s10_txt, s10_clr = _eval_cell(l_spot, p_spot_10m, actuals.get("10m", {}).get("spot"), tol_pct=0.0020)
         s15_txt, s15_clr = _eval_cell(l_spot, p_spot_15m, actuals.get("15m", {}).get("spot"), tol_pct=0.0025)
 
-        o5_txt, o5_clr = _eval_cell(opt_now, p_opt_5m, actuals.get("5m", {}).get("opt"), tol_pct=0.02)
-        o10_txt, o10_clr = _eval_cell(opt_now, p_opt_10m, actuals.get("10m", {}).get("opt"), tol_pct=0.025)
-        o15_txt, o15_clr = _eval_cell(opt_now, p_opt_15m, actuals.get("15m", {}).get("opt"), tol_pct=0.03)
+        o5_txt, o5_clr = _eval_cell(opt_now, p_opt_5m, actuals.get("5m", {}).get("opt"), tol_pct=0.015)
+        o10_txt, o10_clr = _eval_cell(opt_now, p_opt_10m, actuals.get("10m", {}).get("opt"), tol_pct=0.020)
+        o15_txt, o15_clr = _eval_cell(opt_now, p_opt_15m, actuals.get("15m", {}).get("opt"), tol_pct=0.025)
 
         col_s5 = f"5m Spot ({after_5_dt.strftime('%H:%M:%S')})"
         col_s10 = f"10m Spot ({after_10_dt.strftime('%H:%M:%S')})"
@@ -748,6 +750,10 @@ def _render_live_5m_fno_panel(
             "Fixed until next Predict click)"
         )
         st.dataframe(styled_tbl, use_container_width=True, hide_index=True)
+        st.caption(
+            "**Green (`✅`) Criteria:** Actual price is within **0.15% / 0.20% / 0.25%** (Spot) or **1.5% / 2.0% / 2.5%** (Option) "
+            "of predicted value **AND** matches predicted direction (otherwise **Red `❌`**)."
+        )
 
         st.caption(
             f"**5m Candle:** {pred_state['candle_status']} ({pred_state['candle_bias']}, Vol {pred_state['vol_ratio']:.2f}x) | "
