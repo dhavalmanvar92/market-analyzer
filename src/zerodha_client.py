@@ -12,6 +12,7 @@ from kiteconnect import KiteConnect
 import pandas as pd
 
 from src.cloud_storage import load_json_doc, save_json_doc
+from src.time_utils import today_ist
 
 
 SESSION_FILE = Path(".kite_session.json")
@@ -49,7 +50,7 @@ def get_login_url(api_key: str) -> str:
 
 def save_daily_session(api_key: str, access_token: str, user_name: str = "") -> None:
     payload = {
-        "date": date.today().isoformat(),
+        "date": today_ist().isoformat(),
         "api_key": api_key,
         "access_token": access_token,
         "user_name": user_name,
@@ -59,7 +60,7 @@ def save_daily_session(api_key: str, access_token: str, user_name: str = "") -> 
 
 def load_daily_session(api_key: str) -> dict[str, str] | None:
     data = load_json_doc("kite_session.json", {})
-    if not isinstance(data, dict) or data.get("date") != date.today().isoformat():
+    if not isinstance(data, dict) or data.get("date") != today_ist().isoformat():
         return None
     if api_key and data.get("api_key") != api_key:
         return None

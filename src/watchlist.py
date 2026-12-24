@@ -10,9 +10,10 @@ import pandas as pd
 from src.angel_client import fetch_angel_ltp, load_angel_session
 from src.cloud_storage import load_json_doc, save_json_doc
 from src.indicators import add_technical_indicators
-from src.market_data import fetch_stock_history, fetch_stock_info, normalize_ticker
+from src.market_data import fetch_live_ltp, fetch_stock_history, fetch_stock_info, normalize_ticker
 from src.news_events import fetch_news_and_events
 from src.predictor import train_and_predict
+from src.time_utils import now_ist, today_ist
 
 
 DATA_DIR = Path("data")
@@ -119,7 +120,7 @@ def analyze_single_watchlist_share(
     ang_tok: str = "",
 ) -> dict[str, Any]:
     """Analyze a single watchlist share and return its prediction row."""
-    now_ts = datetime.now()
+    now_ts = now_ist()
     today_str = now_ts.strftime("%Y-%m-%d")
     time_str = now_ts.strftime("%H:%M:%S")
     t = normalize_ticker(raw_t)
@@ -313,12 +314,36 @@ def evaluate_snapshots_with_history(
 
 
 def compare_saved_predictions_live(snapshots: list[dict[str, Any]]) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """Fetch recent price history for all tickers in `snapshots` and compare against actual closes."""
+    """Fetch recent price history (plus live price for today if target_date <= today) and compare."""
     tickers = list(dict.fromkeys(s["ticker"] for s in snapshots))
     history_map: dict[str, pd.DataFrame] = {}
+    today_ts = pd.Timestamp(today_ist())
+
+    ang_sess = load_angel_session()
+    ang_key = ang_sess["api_key"] if ang_sess else ""
+    ang_tok = ang_sess["jwt_token"] if ang_sess else ""
+
     for t in tickers:
         try:
-            history_map[t] = fetch_stock_history(t, period="3mo", interval="1d")
+            df_h = fetch_stock_history(t, period="3mo", interval="1d")
         except Exception:
-            pass
+            df_h = pd.DataFrame()
+
+        # If today's daily candle isn't closed/published yet, inject live price so target_date == today evaluates immediately
+        has_today = (not df_h.empty) and (df_h.index.max().normalize() >= today_ts)
+        if not has_today:
+            try:
+                ltp_info = fetch_live_ltp(t, angel_api_key=ang_key, angel_jwt_token=ang_tok)
+                if ltp_info.get("price") is not None:
+                    live_row = pd.DataFrame(
+                        {"Close": [float(ltp_info["price"])]},
+                        index=pd.DatetimeIndex([today_ts]),
+                    )
+                    df_h = pd.concat([df_h, live_row]) if not df_h.empty else live_row
+            except Exception:
+                pass
+
+        if not df_h.empty:
+            history_map[t] = df_h
+
     return evaluate_snapshots_with_history(snapshots, history_map)

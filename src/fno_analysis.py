@@ -16,6 +16,7 @@ from src.indicators import add_technical_indicators
 from src.market_data import fetch_stock_history, fetch_stock_info
 from src.news_events import fetch_news_and_events
 from src.predictor import train_and_predict
+from src.time_utils import now_ist, today_ist
 
 
 FNO_LOG_FILE = Path("data/fno_prediction_log.json")
@@ -74,7 +75,7 @@ def _last_thursday_of_month(year: int, month: int) -> date:
 
 def get_indian_fno_expiries(reference_date: date | None = None) -> list[dict[str, Any]]:
     """Return standard Indian NSE Weekly (Thursday) and Monthly (Last Thursday) F&O expiry choices."""
-    today = reference_date or date.today()
+    today = reference_date or today_ist()
 
     # Next two Thursdays for Weekly Index Options
     days_to_thu = (3 - today.weekday()) % 7
@@ -472,7 +473,7 @@ def _scan_single_fno_stock(ticker: str, horizon_days: int) -> dict[str, Any] | N
                 pass
 
         return {
-            "snapshot_date": datetime.now().strftime("%Y-%m-%d"),
+            "snapshot_date": now_ist().strftime("%Y-%m-%d"),
             "target_date": target_dt.strftime("%Y-%m-%d"),
             "horizon_days": int(horizon_days),
             "ticker": ticker,

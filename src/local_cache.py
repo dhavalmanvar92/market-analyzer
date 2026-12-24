@@ -9,6 +9,8 @@ import re
 import threading
 from typing import Any, Callable
 
+from src.time_utils import now_ist
+
 
 CACHE_DIR = Path("data/cache")
 _LOCK = threading.Lock()
@@ -30,7 +32,7 @@ def _cache_path(key: str) -> Path:
 
 def save_cache(key: str, payload: Any) -> datetime:
     """Atomically persist `(saved_at, payload)` to local disk cache (never crashes on OS limits)."""
-    now = datetime.now()
+    now = now_ist()
     try:
         path = _cache_path(key)
         tmp_path = path.with_suffix(".pkl.tmp")
@@ -60,7 +62,7 @@ def load_cache(key: str) -> tuple[datetime | None, Any | None]:
 def is_stale(saved_at: datetime | None, max_age_minutes: int) -> bool:
     if saved_at is None:
         return True
-    return (datetime.now() - saved_at) >= timedelta(minutes=max(1, max_age_minutes))
+    return (now_ist() - saved_at) >= timedelta(minutes=max(1, max_age_minutes))
 
 
 def is_job_running(job_key: str) -> bool:

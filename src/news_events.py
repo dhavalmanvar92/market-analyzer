@@ -12,6 +12,8 @@ import pandas as pd
 import yfinance as yf
 from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
 
+from src.time_utils import to_ist
+
 
 _ANALYZER = SentimentIntensityAnalyzer()
 # Augment VADER lexicon with Indian/global equity market terms
@@ -207,7 +209,7 @@ def fetch_news_and_events(
 
         processed.append({
             "published_utc": art["published_utc"],
-            "published_local": art["published_utc"].astimezone().strftime("%Y-%m-%d %H:%M"),
+            "published_local": to_ist(art["published_utc"]).strftime("%Y-%m-%d %H:%M"),
             "age_hours": round(age_hours, 1),
             "title": art["title"],
             "source": art["source"],

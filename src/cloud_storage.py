@@ -10,6 +10,8 @@ from dotenv import load_dotenv
 import pandas as pd
 import requests
 
+from src.time_utils import now_ist
+
 
 DATA_DIR = Path("data")
 
@@ -162,7 +164,7 @@ def import_all_user_data(raw_json: str) -> None:
 
 def save_df_snapshot(filename: str, df: pd.DataFrame, extra: dict[str, Any] | None = None) -> str:
     """Persist a DataFrame + optional metadata as JSON locally and to GitHub Gist."""
-    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    ts = now_ist().strftime("%Y-%m-%d %H:%M:%S")
     payload = {
         "saved_at": ts,
         "rows": df.to_dict(orient="records") if df is not None and not df.empty else [],

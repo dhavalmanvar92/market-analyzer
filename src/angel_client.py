@@ -12,6 +12,7 @@ import pyotp
 import requests
 
 from src.cloud_storage import load_json_doc, save_json_doc
+from src.time_utils import now_ist, today_ist
 
 
 ANGEL_SESSION_FILE = Path(".angel_session.json")
@@ -67,7 +68,7 @@ def try_angel_auto_login() -> dict[str, str] | None:
 
 def save_angel_session(api_key: str, client_id: str, jwt_token: str, feed_token: str = "", user_name: str = "") -> None:
     payload = {
-        "date": date.today().isoformat(),
+        "date": today_ist().isoformat(),
         "api_key": api_key,
         "client_id": client_id,
         "jwt_token": jwt_token,
@@ -79,7 +80,7 @@ def save_angel_session(api_key: str, client_id: str, jwt_token: str, feed_token:
 
 def load_angel_session() -> dict[str, str] | None:
     data = load_json_doc("angel_session.json", {})
-    if isinstance(data, dict) and data.get("date") == date.today().isoformat() and data.get("jwt_token") and data.get("api_key"):
+    if isinstance(data, dict) and data.get("date") == today_ist().isoformat() and data.get("jwt_token") and data.get("api_key"):
         return data
     return None
 
@@ -144,7 +145,7 @@ def _load_scrip_index() -> dict[str, dict[str, str]]:
     use_cached = False
     if SCRIP_MASTER_CACHE.exists():
         mtime = datetime.fromtimestamp(SCRIP_MASTER_CACHE.stat().st_mtime).date()
-        if mtime == date.today():
+        if mtime == today_ist():
             use_cached = True
 
     if use_cached:
@@ -212,7 +213,7 @@ def _resolve_angel_option_entry(
         if cand in idx:
             return idx[cand]
     else:
-        exp_dt = date.today()
+        exp_dt = today_ist()
 
     # Fallback: find all matching contracts for this strike & option type, then pick closest expiry date
     suffix = f"{strike_str}{opt}"
@@ -225,7 +226,7 @@ def _resolve_angel_option_entry(
         mid = k[len(prefix) : -len(suffix)]
         try:
             k_dt = datetime.strptime(mid, "%d%b%y").date()
-            if k_dt < date.today():
+            if k_dt < today_ist():
                 continue
             diff = abs((k_dt - exp_dt).days)
             if diff < best_diff:
@@ -319,7 +320,7 @@ def fetch_angel_history(
     clean_tok = jwt_token.removeprefix("Bearer ").strip()
     smart = SmartConnect(api_key=api_key.strip(), access_token=clean_tok)
 
-    end_dt = datetime.now()
+    end_dt = now_ist()
     start_dt = end_dt - timedelta(days=lookback_days)
     params = {
         "exchange": spot_entry["exchange"],

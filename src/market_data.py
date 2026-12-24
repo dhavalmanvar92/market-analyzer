@@ -6,6 +6,8 @@ import pandas as pd
 import requests
 import yfinance as yf
 
+from src.time_utils import now_ist
+
 
 INTRADAY_INTERVALS: dict[str, dict[str, Any]] = {
     "1d": {"label": "Daily (Swing / Positional)", "default_period": "2y", "bars_per_day": 1, "minutes": 1440},
@@ -301,7 +303,7 @@ def fetch_nse_option_ltp(
     try:
         sess = _get_nse_session(headers)
         cached_exp = _NSE_EXPIRY_CACHE.get(oc_sym)
-        if cached_exp and (datetime.now() - cached_exp[0]).total_seconds() < 600:
+        if cached_exp and (now_ist() - cached_exp[0]).total_seconds() < 600:
             expiries = cached_exp[1]
         else:
             info_r = sess.get(
@@ -321,7 +323,7 @@ def fetch_nse_option_ltp(
                 return {}
             expiries = info_r.json().get("expiryDates", [])
             if expiries:
-                _NSE_EXPIRY_CACHE[oc_sym] = (datetime.now(), expiries)
+                _NSE_EXPIRY_CACHE[oc_sym] = (now_ist(), expiries)
         if not expiries:
             return {}
 
@@ -402,7 +404,7 @@ def fetch_live_ltp(
     angel_jwt_token: str = "",
 ) -> dict[str, Any]:
     """Fetch freshest available live price (Angel One SmartAPI / Zerodha Kite / NSE Option Chain / Yahoo)."""
-    now_str = datetime.now().strftime("%H:%M:%S")
+    now_str = now_ist().strftime("%H:%M:%S")
     kite_note = ""
     spot_px = None
     opt_px = None

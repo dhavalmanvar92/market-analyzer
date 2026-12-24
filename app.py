@@ -62,6 +62,7 @@ from src.market_data import (
 from src.news_events import fetch_news_and_events
 from src.predictor import train_and_predict
 from src.screener import scan_event_opportunities
+from src.time_utils import now_ist, today_ist
 from src.watchlist import (
     add_to_watchlist,
     analyze_single_watchlist_share,
@@ -527,7 +528,7 @@ def _render_live_5m_fno_panel(
             f15 = bundle_5m.get("forecast_15m") or f5
             c5 = bundle_5m["candle_5m"]
             n5 = bundle_5m["news_bundle"]
-            cap_dt = datetime.now()
+            cap_dt = now_ist()
             t5_dt = cap_dt + timedelta(minutes=5)
             t10_dt = cap_dt + timedelta(minutes=10)
             t15_dt = cap_dt + timedelta(minutes=15)
@@ -642,7 +643,7 @@ def _render_live_5m_fno_panel(
             return
 
         # Freeze actual market values as each 5m / 10m / 15m timestamp is reached
-        now_dt = datetime.now()
+        now_dt = now_ist()
         actuals = pred_state.setdefault("actuals", {})
         actuals_updated = False
         for h_key, dt_key in [("5m", "t5_dt"), ("10m", "t10_dt"), ("15m", "t15_dt")]:
@@ -1062,7 +1063,7 @@ def _render_watchlist_tab(refresh_mins: int, auto_bg: bool) -> None:
         cmp_df, summary = st.session_state["wl_cmp_cache"]
     else:
         _, cmp_df, cmp_extra = load_df_snapshot("watchlist_cmp_snapshot.json")
-        today_str = datetime.now().strftime("%Y-%m-%d")
+        today_str = today_ist().strftime("%Y-%m-%d")
         needs_live_recheck = (
             not cmp_df.empty
             and "Status" in cmp_df.columns
@@ -1106,7 +1107,7 @@ def _render_watchlist_tab(refresh_mins: int, auto_bg: bool) -> None:
             try:
                 default_dt = datetime.strptime(str(sel_snap.get("target_date", "")), "%Y-%m-%d").date()
             except Exception:
-                default_dt = datetime.now().date()
+                default_dt = today_ist()
             new_target_dt = st.date_input("Target Date", value=default_dt, key=f"ed_dt_{sel_idx}")
         with ed2:
             new_horizon = st.number_input(
@@ -1711,12 +1712,12 @@ def render_top_tabs() -> None:
                 if sel_exp_lbl == "Custom Expiry Date":
                     custom_exp_dt = st.date_input(
                         "Expiry Date",
-                        value=datetime.now().date() + timedelta(days=7),
-                        min_value=datetime.now().date(),
+                        value=today_ist() + timedelta(days=7),
+                        min_value=today_ist(),
                         key="fno_custom_exp_dt",
                     )
                     sel_exp_dt = custom_exp_dt
-                    dte = max(1, (sel_exp_dt - datetime.now().date()).days)
+                    dte = max(1, (sel_exp_dt - today_ist()).days)
                 else:
                     chosen_exp = exp_choices[exp_labels.index(sel_exp_lbl)]
                     sel_exp_dt = chosen_exp["expiry_date"]
@@ -1998,7 +1999,7 @@ def render_top_tabs() -> None:
                     try:
                         f_dt = datetime.strptime(str(f_snap.get("target_date", "")), "%Y-%m-%d").date()
                     except Exception:
-                        f_dt = datetime.now().date()
+                        f_dt = today_ist()
                     f_new_dt = st.date_input("Target Date", value=f_dt, key=f"fno_ed_dt_{f_idx}")
                 with fe2:
                     f_new_h = st.number_input(
