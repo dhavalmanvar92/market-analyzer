@@ -263,7 +263,7 @@ def implied_volatility_from_price(
         return fallback_vol
     intrinsic = max(0.0, spot - strike) if option_type.upper() in ("CE", "CALL", "C") else max(0.0, strike - spot)
     if market_price <= intrinsic + 0.5:
-        return fallback_vol
+        return min(fallback_vol, 0.14)
 
     lo, hi = 0.03, 2.00
     for _ in range(14):
@@ -343,6 +343,8 @@ def build_recommended_fno_contract(
     horizon_mins: int = 5,
     predicted_price_10m: float | None = None,
     predicted_price_15m: float | None = None,
+    futures_price: float | None = None,
+    option_order_imbalance: float = 0.0,
 ) -> dict[str, Any]:
     """Build a structured F&O contract summary including current & 5m-predicted option premium."""
     atm_strike = float(strike_override) if strike_override and strike_override > 0 else round_to_nse_strike(spot, ticker)
@@ -366,29 +368,36 @@ def build_recommended_fno_contract(
         rem_hours = (market_close - now_dt).total_seconds() / 3600.0
         eff_dte = float(np.clip(rem_hours / 24.0, 0.04, 0.30)) if rem_hours > 0 else 0.15
 
+    # Anchor Black-Scholes forward price on Futures LTP when available (eliminates cash-vs-futures basis skew)
+    bs_spot = spot
+    if futures_price is not None and futures_price > 0:
+        t_yr = max(eff_dte, 0.02) / 365.0
+        bs_spot = float(futures_price) * math.exp(-0.068 * t_yr)
+
     vol = max(hv_20, 0.05)
     if current_option_ltp is not None and current_option_ltp > 0:
         vol = implied_volatility_from_price(
             market_price=float(current_option_ltp),
-            spot=spot,
+            spot=bs_spot,
             strike=atm_strike,
             days_to_expiry=eff_dte,
             option_type=option_type,
             fallback_vol=vol,
         )
     greeks_now = black_scholes_greeks(
-        spot=spot,
+        spot=bs_spot,
         strike=atm_strike,
         days_to_expiry=eff_dte,
         volatility=vol,
         option_type=option_type,
     )
     next_dte = max(0.02, eff_dte - (max(1, int(horizon_mins)) / 1440.0))
+    vol_next = max(0.03, vol * (1.0 + 0.012 * float(option_order_imbalance) * math.sqrt(max(1, int(horizon_mins)) / 5.0)))
     greeks_next = black_scholes_greeks(
-        spot=predicted_price,
+        spot=bs_spot + (predicted_price - spot),
         strike=atm_strike,
         days_to_expiry=next_dte,
-        volatility=vol,
+        volatility=vol_next,
         option_type=option_type,
     )
     bs_delta_change = greeks_next["price"] - greeks_now["price"]
@@ -407,11 +416,12 @@ def build_recommended_fno_contract(
 
     if predicted_price_10m is not None and predicted_price_15m is not None:
         def _opt_at(target_spot: float, mins: int) -> tuple[float, str]:
+            v_m = max(0.03, vol * (1.0 + 0.012 * float(option_order_imbalance) * math.sqrt(mins / 5.0)))
             g_t = black_scholes_greeks(
-                spot=target_spot,
+                spot=bs_spot + (target_spot - spot),
                 strike=atm_strike,
                 days_to_expiry=max(0.02, eff_dte - (mins / 1440.0)),
-                volatility=vol,
+                volatility=v_m,
                 option_type=option_type,
             )
             px = max(0.05, round(opt_price_now + (g_t["price"] - greeks_now["price"]), 2))

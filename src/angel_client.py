@@ -237,6 +237,36 @@ def _resolve_angel_option_entry(
     return best_entry
 
 
+def _resolve_angel_futures_entry(
+    idx: dict[str, dict[str, str]],
+    ticker: str,
+) -> dict[str, str] | None:
+    """Find the nearest active NFO Futures contract for a stock or index."""
+    base = ticker.split(".")[0].lstrip("^").upper()
+    if base == "NSEI":
+        base = "NIFTY"
+    elif base == "NSEBANK":
+        base = "BANKNIFTY"
+    prefix = f"NFO:{base}"
+    best_entry = None
+    best_dt: date | None = None
+    today = today_ist()
+    for k, v in idx.items():
+        if not (k.startswith(prefix) and k.endswith("FUT")):
+            continue
+        mid = k[len(prefix) : -3]
+        try:
+            k_dt = datetime.strptime(mid, "%d%b%y").date()
+            if k_dt < today:
+                continue
+            if best_dt is None or k_dt < best_dt:
+                best_dt = k_dt
+                best_entry = v
+        except Exception:
+            continue
+    return best_entry
+
+
 def fetch_angel_ltp(
     api_key: str,
     jwt_token: str,
@@ -386,12 +416,22 @@ def fetch_angel_market_depth(
         if not target_entry:
             return empty
 
-        resp = smart.getMarketData("FULL", {target_entry["exchange"]: [target_entry["symboltoken"]]})
+        fut_entry = _resolve_angel_futures_entry(idx, ticker)
+        req_tokens: dict[str, list[str]] = {target_entry["exchange"]: [target_entry["symboltoken"]]}
+        if fut_entry and fut_entry["symboltoken"] != target_entry["symboltoken"]:
+            req_tokens.setdefault(fut_entry["exchange"], []).append(fut_entry["symboltoken"])
+
+        resp = smart.getMarketData("FULL", req_tokens)
         fetched = (resp or {}).get("data", {}).get("fetched", []) if resp and resp.get("status") else []
         if not fetched:
             return empty
 
-        item = fetched[0]
+        item = next((f for f in fetched if str(f.get("symbolToken", "")) == target_entry["symboltoken"]), fetched[0])
+        fut_px = 0.0
+        if fut_entry:
+            fut_item = next((f for f in fetched if str(f.get("symbolToken", "")) == fut_entry["symboltoken"]), None)
+            if fut_item and fut_item.get("ltp") is not None:
+                fut_px = float(fut_item["ltp"])
         tot_buy = int(item.get("totBuyQuan") or 0)
         tot_sell = int(item.get("totSellQuan") or 0)
         total_req = tot_buy + tot_sell
@@ -424,6 +464,7 @@ def fetch_angel_market_depth(
             "vwap": round(vwap, 2),
             "volume": vol,
             "microprice": round(microprice, 2),
+            "futures_price": round(fut_px, 2),
             "summary": f"Buy Req: {tot_buy:,} | Sell Req: {tot_sell:,} ({ratio:.2f}x)",
         }
     except Exception:

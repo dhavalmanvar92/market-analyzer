@@ -466,7 +466,15 @@ def _render_live_5m_fno_panel(
 ) -> None:
     """Fast-ticking F&O live price, manual Predict button, contract table, and merged live+predicted candle chart."""
     live_tick_on = st.checkbox("🔴 Live Tick (Every 2s)", value=False, key="fno_live_tick_chk")
-    run_tick = timedelta(seconds=2) if live_tick_on else None
+    active_p = st.session_state.get("fno_manual_5m_pred")
+    pending_auto = (
+        isinstance(active_p, dict)
+        and active_p.get("ticker") == target_ticker
+        and ("15m" not in (active_p.get("actuals") or {}) or "recalc_10m" not in active_p)
+        and active_p.get("t15_dt") is not None
+        and now_ist() < (active_p["t15_dt"] + timedelta(minutes=2))
+    )
+    run_tick = timedelta(seconds=2) if live_tick_on else (timedelta(seconds=5) if pending_auto else None)
 
     opt_contract_sym = format_nse_option_symbol(
         target_ticker, sel_exp_dt, strike, opt_type, is_weekly=is_weekly
@@ -574,11 +582,8 @@ def _render_live_5m_fno_panel(
             sp15 = step_spot * (1.0 + r15)
             sig = "Bullish" if r5 > 0.00005 else ("Bearish" if r5 < -0.00005 else f5_s["signal"])
             iv_s = (ltp_res.get("iv") or iv_pct) / 100.0
-            # Blend Level-1 Microprice when available to smooth bid-ask bounce
-            micro_px = float(m_d.get("microprice") or 0.0)
-            anchor_opt = step_opt_px
-            if step_opt_px is not None and step_opt_px > 0 and micro_px > 0 and abs(micro_px - step_opt_px) / step_opt_px <= 0.015:
-                anchor_opt = round(0.6 * float(step_opt_px) + 0.4 * micro_px, 2)
+            # Keep Base Option exact to live LTP; pass Futures LTP & option order imbalance to BS repricing
+            fut_px = float(m_depth.get("futures_price") or 0.0)
             fc_s = build_recommended_fno_contract(
                 ticker=target_ticker,
                 company_name=info["name"],
@@ -590,9 +595,11 @@ def _render_live_5m_fno_panel(
                 hv_20=iv_s,
                 strike_override=strike,
                 option_type_override=opt_type,
-                current_option_ltp=anchor_opt if (anchor_opt is not None and anchor_opt > 0) else None,
+                current_option_ltp=step_opt_px if (step_opt_px is not None and step_opt_px > 0) else None,
                 predicted_price_10m=sp10,
                 predicted_price_15m=sp15,
+                futures_price=fut_px if fut_px > 0 else None,
+                option_order_imbalance=ob_r,
             )
             return {
                 "bundle": bundle_step,
