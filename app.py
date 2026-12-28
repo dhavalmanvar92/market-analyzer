@@ -583,7 +583,7 @@ def _render_live_5m_fno_panel(
             sig = "Bullish" if r5 > 0.00005 else ("Bearish" if r5 < -0.00005 else f5_s["signal"])
             iv_s = (ltp_res.get("iv") or iv_pct) / 100.0
             # Keep Base Option exact to live LTP; pass Futures LTP & option order imbalance to BS repricing
-            fut_px = float(m_depth.get("futures_price") or 0.0)
+            fut_px = float(m_d.get("futures_price") or 0.0)
             fc_s = build_recommended_fno_contract(
                 ticker=target_ticker,
                 company_name=info["name"],
