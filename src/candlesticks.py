@@ -268,12 +268,27 @@ def analyze_intraday_day_candles(df_ind: pd.DataFrame) -> dict[str, Any]:
     above_vwap = 1.0 if day_close > session_vwap else (-1.0 if day_close < session_vwap else 0.0)
     range_pos = ((day_close - day_low) / max(day_high - day_low, 1e-6)) * 2.0 - 1.0  # -1..+1
 
+    # Kaufman Efficiency Ratio (trend vs chop) + Ornstein-Uhlenbeck VWAP Z-score
+    closes = day_df["Close"].astype(float).values
+    if len(closes) >= 3:
+        net_move = abs(closes[-1] - closes[0])
+        path_sum = float(sum(abs(closes[i] - closes[i - 1]) for i in range(1, len(closes))))
+        eff_ratio = float(net_move / path_sum) if path_sum > 1e-9 else 0.0
+        day_std = float(day_df["Close"].astype(float).std())
+    else:
+        eff_ratio = 0.0
+        day_std = 0.0
+    vwap_scale = max(day_std, day_close * 0.0008, 1e-6)
+    vwap_z = float((day_close - session_vwap) / vwap_scale)
+    # Mean-revert toward VWAP when stretched on non-trending/choppy sessions
+    ou_reversion = float(-0.30 * (1.0 - min(eff_ratio, 0.85)) * (vwap_z / (1.0 + abs(vwap_z))))
+
     raw_score = 0.45 * candle_flow + 0.25 * above_vwap + 0.15 * above_open + 0.15 * range_pos
     day_score = float(max(-1.0, min(1.0, raw_score)))
     day_bias = "Bullish" if day_score >= 0.18 else ("Bearish" if day_score <= -0.18 else "Neutral")
 
     vwap_pos = "Above VWAP" if day_close >= session_vwap else "Below VWAP"
-    summary = f"{day_bias} Day ({bull_count}B / {bear_count}S candles, {vwap_pos} {session_vwap:,.1f})"
+    summary = f"{day_bias} Day ({bull_count}B / {bear_count}S candles, {vwap_pos} {session_vwap:,.1f}, ER {eff_ratio:.2f})"
 
     return {
         "day_candle_score": round(day_score, 4),
@@ -281,5 +296,8 @@ def analyze_intraday_day_candles(df_ind: pd.DataFrame) -> dict[str, Any]:
         "bull_candles": bull_count,
         "bear_candles": bear_count,
         "session_vwap": round(session_vwap, 2),
+        "vwap_zscore": round(vwap_z, 3),
+        "efficiency_ratio": round(eff_ratio, 3),
+        "ou_reversion": round(ou_reversion, 4),
         "day_summary": summary,
     }

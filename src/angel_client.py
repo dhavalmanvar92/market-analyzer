@@ -401,6 +401,19 @@ def fetch_angel_market_depth(
         vwap = float(item.get("avgPrice") or 0.0)
         vol = int(item.get("tradeVolume") or 0)
 
+        # Level-1 Microprice formula: (Bid * AskQty + Ask * BidQty) / (BidQty + AskQty)
+        microprice = 0.0
+        depth_obj = item.get("depth") or {}
+        buys = depth_obj.get("buy") or []
+        sells = depth_obj.get("sell") or []
+        if buys and sells:
+            b_px = float(buys[0].get("price") or 0.0)
+            b_qty = float(buys[0].get("quantity") or 0.0)
+            a_px = float(sells[0].get("price") or 0.0)
+            a_qty = float(sells[0].get("quantity") or 0.0)
+            if b_px > 0 and a_px > 0 and (b_qty + a_qty) > 0:
+                microprice = (b_px * a_qty + a_px * b_qty) / (b_qty + a_qty)
+
         return {
             "available": True,
             "tot_buy_qty": tot_buy,
@@ -410,6 +423,7 @@ def fetch_angel_market_depth(
             "open_interest": oi,
             "vwap": round(vwap, 2),
             "volume": vol,
+            "microprice": round(microprice, 2),
             "summary": f"Buy Req: {tot_buy:,} | Sell Req: {tot_sell:,} ({ratio:.2f}x)",
         }
     except Exception:

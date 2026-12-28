@@ -556,13 +556,15 @@ def _render_live_5m_fno_panel(
                 atr_v = step_spot * 0.0010
             atr_p = atr_v / max(step_spot, 1.0)
             d_score = float(d_c.get("day_candle_score", 0.0))
+            ou_rev = float(d_c.get("ou_reversion", 0.0))
             ob_r = float(m_d.get("order_imbalance", 0.0))
             ob_dir = ob_r if opt_type == "CE" else -ob_r
 
             def _fuse(base_r: float, h_bars: int) -> float:
                 sc = np.sqrt(h_bars)
                 cap = max(0.0002, 0.85 * atr_p * sc)
-                return float(np.clip(base_r + (d_score * 0.22 * atr_p * sc) + (ob_dir * 0.18 * atr_p * sc), -cap, cap))
+                fused = base_r + (d_score * 0.20 * atr_p * sc) + (ou_rev * atr_p * sc) + (ob_dir * 0.18 * atr_p * sc)
+                return float(np.clip(fused, -cap, cap))
 
             r5 = _fuse(float(f5_s["final_expected_ret"]), 1)
             r10 = _fuse(float(f10_s["final_expected_ret"]), 2)
@@ -572,6 +574,11 @@ def _render_live_5m_fno_panel(
             sp15 = step_spot * (1.0 + r15)
             sig = "Bullish" if r5 > 0.00005 else ("Bearish" if r5 < -0.00005 else f5_s["signal"])
             iv_s = (ltp_res.get("iv") or iv_pct) / 100.0
+            # Blend Level-1 Microprice when available to smooth bid-ask bounce
+            micro_px = float(m_d.get("microprice") or 0.0)
+            anchor_opt = step_opt_px
+            if step_opt_px is not None and step_opt_px > 0 and micro_px > 0 and abs(micro_px - step_opt_px) / step_opt_px <= 0.015:
+                anchor_opt = round(0.6 * float(step_opt_px) + 0.4 * micro_px, 2)
             fc_s = build_recommended_fno_contract(
                 ticker=target_ticker,
                 company_name=info["name"],
@@ -583,7 +590,7 @@ def _render_live_5m_fno_panel(
                 hv_20=iv_s,
                 strike_override=strike,
                 option_type_override=opt_type,
-                current_option_ltp=step_opt_px if (step_opt_px is not None and step_opt_px > 0) else None,
+                current_option_ltp=anchor_opt if (anchor_opt is not None and anchor_opt > 0) else None,
                 predicted_price_10m=sp10,
                 predicted_price_15m=sp15,
             )
