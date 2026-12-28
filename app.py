@@ -533,77 +533,94 @@ def _render_live_5m_fno_panel(
                 key="fno_predict_5m_btn",
             )
 
+        def _build_fused_fno_step(step_spot: float, step_opt_px: float | None) -> dict:
+            bundle_step = _fetch_5m_fno_prediction_sync(
+                target_ticker,
+                cached_info=info,
+                cached_news=cached_news,
+                expiry_date=sel_exp_dt,
+                strike=strike,
+                option_type=opt_type,
+            )
+            save_cache(key_5m, bundle_step)
+            f5_s = bundle_step["forecast_5m"]
+            f10_s = bundle_step.get("forecast_10m") or f5_s
+            f15_s = bundle_step.get("forecast_15m") or f5_s
+            c5_s = bundle_step["candle_5m"]
+            d_c = bundle_step.get("day_candle") or {"day_candle_score": 0.0, "day_summary": "N/A"}
+            m_d = bundle_step.get("market_depth") or {"order_imbalance": 0.0, "summary": "Order book unavailable"}
+            n5_s = bundle_step["news_bundle"]
+
+            atr_v = float(bundle_step["df_5m_ind"]["atr_14"].iloc[-1]) if "atr_14" in bundle_step["df_5m_ind"].columns else step_spot * 0.0010
+            if not np.isfinite(atr_v) or atr_v <= 0:
+                atr_v = step_spot * 0.0010
+            atr_p = atr_v / max(step_spot, 1.0)
+            d_score = float(d_c.get("day_candle_score", 0.0))
+            ob_r = float(m_d.get("order_imbalance", 0.0))
+            ob_dir = ob_r if opt_type == "CE" else -ob_r
+
+            def _fuse(base_r: float, h_bars: int) -> float:
+                sc = np.sqrt(h_bars)
+                cap = max(0.0002, 0.85 * atr_p * sc)
+                return float(np.clip(base_r + (d_score * 0.22 * atr_p * sc) + (ob_dir * 0.18 * atr_p * sc), -cap, cap))
+
+            r5 = _fuse(float(f5_s["final_expected_ret"]), 1)
+            r10 = _fuse(float(f10_s["final_expected_ret"]), 2)
+            r15 = _fuse(float(f15_s["final_expected_ret"]), 3)
+            sp5 = step_spot * (1.0 + r5)
+            sp10 = step_spot * (1.0 + r10)
+            sp15 = step_spot * (1.0 + r15)
+            sig = "Bullish" if r5 > 0.00005 else ("Bearish" if r5 < -0.00005 else f5_s["signal"])
+            iv_s = (ltp_res.get("iv") or iv_pct) / 100.0
+            fc_s = build_recommended_fno_contract(
+                ticker=target_ticker,
+                company_name=info["name"],
+                spot=step_spot,
+                predicted_price=sp5,
+                signal=sig,
+                expiry_date=sel_exp_dt,
+                dte=dte,
+                hv_20=iv_s,
+                strike_override=strike,
+                option_type_override=opt_type,
+                current_option_ltp=step_opt_px if (step_opt_px is not None and step_opt_px > 0) else None,
+                predicted_price_10m=sp10,
+                predicted_price_15m=sp15,
+            )
+            return {
+                "bundle": bundle_step,
+                "f5": f5_s,
+                "c5": c5_s,
+                "d_candle": d_c,
+                "m_depth": m_d,
+                "n5": n5_s,
+                "atr_val": atr_v,
+                "ret_5m": r5,
+                "pred_spot_5m": float(sp5),
+                "pred_spot_10m": float(sp10),
+                "pred_spot_15m": float(sp15),
+                "opt_now": float(fc_s["Option Price (Now)"]),
+                "pred_opt_5m": float(str(fc_s["Next 5m Option"]).split(" ")[0].replace(",", "")),
+                "pred_opt_10m": float(str(fc_s["Next 10m Option"]).split(" ")[0].replace(",", "")),
+                "pred_opt_15m": float(str(fc_s["Next 15m Option"]).split(" ")[0].replace(",", "")),
+                "signal": sig,
+                "frozen_contract": fc_s,
+            }
+
         if predict_clicked:
             with st.spinner(f"Running Whole-Day Candle + Buy/Sell Depth + Events + ML for {target_ticker}..."):
-                bundle_5m = _fetch_5m_fno_prediction_sync(
-                    target_ticker,
-                    cached_info=info,
-                    cached_news=cached_news,
-                    expiry_date=sel_exp_dt,
-                    strike=strike,
-                    option_type=opt_type,
-                )
-                save_cache(key_5m, bundle_5m)
+                step0 = _build_fused_fno_step(live_spot, live_opt_px)
 
-            f5 = bundle_5m["forecast_5m"]
-            f10 = bundle_5m.get("forecast_10m") or f5
-            f15 = bundle_5m.get("forecast_15m") or f5
-            c5 = bundle_5m["candle_5m"]
-            d_candle = bundle_5m.get("day_candle") or {"day_candle_score": 0.0, "day_summary": "N/A"}
-            m_depth = bundle_5m.get("market_depth") or {"order_imbalance": 0.0, "summary": "Order book unavailable"}
-            n5 = bundle_5m["news_bundle"]
+            bundle_5m = step0["bundle"]
+            f5 = step0["f5"]
+            c5 = step0["c5"]
+            d_candle = step0["d_candle"]
+            m_depth = step0["m_depth"]
+            n5 = step0["n5"]
             cap_dt = now_ist()
             t5_dt = cap_dt + timedelta(minutes=5)
             t10_dt = cap_dt + timedelta(minutes=10)
             t15_dt = cap_dt + timedelta(minutes=15)
-
-            # Fuse Whole-Day Candle Analysis + Angel One Buy/Sell Imbalance + Events into 5/10/15m spot returns
-            atr_val = float(bundle_5m["df_5m_ind"]["atr_14"].iloc[-1]) if "atr_14" in bundle_5m["df_5m_ind"].columns else live_spot * 0.0010
-            if not np.isfinite(atr_val) or atr_val <= 0:
-                atr_val = live_spot * 0.0010
-            atr_pct_5m = atr_val / max(live_spot, 1.0)
-            day_score = float(d_candle.get("day_candle_score", 0.0))
-            ob_raw = float(m_depth.get("order_imbalance", 0.0))
-            ob_spot_dir = ob_raw if opt_type == "CE" else -ob_raw  # PE buying pressure = bearish underlying
-
-            def _fuse_ret(base_ret: float, h_bars: int) -> float:
-                scale = np.sqrt(h_bars)
-                day_nudge = day_score * 0.22 * atr_pct_5m * scale
-                ob_nudge = ob_spot_dir * 0.18 * atr_pct_5m * scale
-                cap = max(0.0002, 0.85 * atr_pct_5m * scale)
-                return float(np.clip(base_ret + day_nudge + ob_nudge, -cap, cap))
-
-            ret_5m = _fuse_ret(float(f5["final_expected_ret"]), 1)
-            ret_10m = _fuse_ret(float(f10["final_expected_ret"]), 2)
-            ret_15m = _fuse_ret(float(f15["final_expected_ret"]), 3)
-
-            # Anchor predicted moves onto the exact live spot at click time (FROZEN until next Predict click)
-            pred_spot_5m = live_spot * (1.0 + ret_5m)
-            pred_spot_10m = live_spot * (1.0 + ret_10m)
-            pred_spot_15m = live_spot * (1.0 + ret_15m)
-            fused_signal = "Bullish" if ret_5m > 0.00005 else ("Bearish" if ret_5m < -0.00005 else f5["signal"])
-
-            frozen_iv = (ltp_res.get("iv") or iv_pct) / 100.0
-            frozen_contract = build_recommended_fno_contract(
-                ticker=target_ticker,
-                company_name=info["name"],
-                spot=live_spot,
-                predicted_price=pred_spot_5m,
-                signal=fused_signal,
-                expiry_date=sel_exp_dt,
-                dte=dte,
-                hv_20=frozen_iv,
-                strike_override=strike,
-                option_type_override=opt_type,
-                current_option_ltp=live_opt_px if (live_opt_px is not None and live_opt_px > 0) else None,
-                predicted_price_10m=pred_spot_10m,
-                predicted_price_15m=pred_spot_15m,
-            )
-
-            opt_now_frozen = float(frozen_contract["Option Price (Now)"])
-            opt_5m_frozen = float(str(frozen_contract["Next 5m Option"]).split(" ")[0].replace(",", ""))
-            opt_10m_frozen = float(str(frozen_contract["Next 10m Option"]).split(" ")[0].replace(",", ""))
-            opt_15m_frozen = float(str(frozen_contract["Next 15m Option"]).split(" ")[0].replace(",", ""))
 
             pred_payload = {
                 "ticker": target_ticker,
@@ -612,18 +629,18 @@ def _render_live_5m_fno_panel(
                 "t10_dt": t10_dt,
                 "t15_dt": t15_dt,
                 "live_spot": float(live_spot),
-                "pred_spot_5m": float(pred_spot_5m),
-                "pred_spot_10m": float(pred_spot_10m),
-                "pred_spot_15m": float(pred_spot_15m),
-                "opt_now": opt_now_frozen,
-                "pred_opt_5m": opt_5m_frozen,
-                "pred_opt_10m": opt_10m_frozen,
-                "pred_opt_15m": opt_15m_frozen,
-                "frozen_contract": frozen_contract,
+                "pred_spot_5m": step0["pred_spot_5m"],
+                "pred_spot_10m": step0["pred_spot_10m"],
+                "pred_spot_15m": step0["pred_spot_15m"],
+                "opt_now": step0["opt_now"],
+                "pred_opt_5m": step0["pred_opt_5m"],
+                "pred_opt_10m": step0["pred_opt_10m"],
+                "pred_opt_15m": step0["pred_opt_15m"],
+                "frozen_contract": step0["frozen_contract"],
                 "actuals": {},
-                "expected_ret": float(ret_5m),
+                "expected_ret": float(step0["ret_5m"]),
                 "bullish_prob": float(f5["final_bullish_prob"]),
-                "signal": fused_signal,
+                "signal": step0["signal"],
                 "candle_status": c5["latest_status"],
                 "candle_bias": c5["latest_bias"],
                 "alignment": c5["alignment"],
@@ -637,7 +654,7 @@ def _render_live_5m_fno_panel(
                     if (n5["articles"] is not None and not n5["articles"].empty)
                     else "No recent breaking headline"
                 ),
-                "atr_pad": atr_val * 0.45,
+                "atr_pad": step0["atr_val"] * 0.45,
                 "df_5m_ind": bundle_5m["df_5m_ind"],
             }
             st.session_state["fno_manual_5m_pred"] = pred_payload
@@ -705,6 +722,49 @@ def _render_live_5m_fno_panel(
                 saved_f5["actuals"] = actuals
                 save_json_doc("fno_frozen_5m.json", saved_f5)
 
+        # Auto-compute Row 2 (+5m Update for 10m & 15m) and Row 3 (+10m Update for 15m) using latest 5m candles
+        recalc_updated = False
+        if now_dt >= pred_state["t5_dt"] and "recalc_5m" not in pred_state:
+            s_5 = _build_fused_fno_step(live_spot, live_opt_px)
+            # From t+5m, t10_dt is 5m ahead (pred_spot_5m/pred_opt_5m) and t15_dt is 10m ahead (pred_spot_10m/pred_opt_10m)
+            pred_state["recalc_5m"] = {
+                "captured_at": now_dt.strftime("%H:%M:%S"),
+                "base_spot": float(live_spot),
+                "base_opt": s_5["opt_now"],
+                "pred_spot_10m": s_5["pred_spot_5m"],
+                "pred_spot_15m": s_5["pred_spot_10m"],
+                "pred_opt_10m": s_5["pred_opt_5m"],
+                "pred_opt_15m": s_5["pred_opt_10m"],
+                "signal": s_5["signal"],
+                "delta": s_5["frozen_contract"]["Delta"],
+                "candle_status": s_5["c5"]["latest_status"],
+            }
+            recalc_updated = True
+
+        if now_dt >= pred_state["t10_dt"] and "recalc_10m" not in pred_state:
+            s_10 = _build_fused_fno_step(live_spot, live_opt_px)
+            # From t+10m, t15_dt is 5m ahead (pred_spot_5m/pred_opt_5m)
+            pred_state["recalc_10m"] = {
+                "captured_at": now_dt.strftime("%H:%M:%S"),
+                "base_spot": float(live_spot),
+                "base_opt": s_10["opt_now"],
+                "pred_spot_15m": s_10["pred_spot_5m"],
+                "pred_opt_15m": s_10["pred_opt_5m"],
+                "signal": s_10["signal"],
+                "delta": s_10["frozen_contract"]["Delta"],
+                "candle_status": s_10["c5"]["latest_status"],
+            }
+            recalc_updated = True
+
+        if recalc_updated:
+            saved_f5 = load_json_doc("fno_frozen_5m.json", {})
+            if isinstance(saved_f5, dict) and saved_f5.get("ticker") == target_ticker:
+                if "recalc_5m" in pred_state:
+                    saved_f5["recalc_5m"] = pred_state["recalc_5m"]
+                if "recalc_10m" in pred_state:
+                    saved_f5["recalc_10m"] = pred_state["recalc_10m"]
+                save_json_doc("fno_frozen_5m.json", saved_f5)
+
         p_spot = float(pred_state["pred_spot_5m"])
         p_spot_10m = float(pred_state["pred_spot_10m"])
         p_spot_15m = float(pred_state["pred_spot_15m"])
@@ -748,44 +808,108 @@ def _render_live_5m_fno_panel(
         col_o10 = f"10m Option ({after_10_dt.strftime('%H:%M:%S')})"
         col_o15 = f"15m Option ({after_15_dt.strftime('%H:%M:%S')})"
 
-        display_row = {
-            "Contract": fc["Contract"],
-            "Option Type": fc["Option Type"],
-            "Strike Price": fc["Strike Price"],
-            f"Spot @ {cap_dt.strftime('%H:%M:%S')}": round(l_spot, 2),
-            "Live Spot Now": round(float(live_spot), 2),
-            col_s5: s5_txt,
-            col_s10: s10_txt,
-            col_s15: s15_txt,
-            f"Option @ {cap_dt.strftime('%H:%M:%S')}": round(opt_now, 2),
-            "Live Option Now": round(float(live_opt_px), 2) if (live_opt_px is not None and live_opt_px > 0) else "—",
-            col_o5: o5_txt,
-            col_o10: o10_txt,
-            col_o15: o15_txt,
-            "Bias": fc["Bias"],
-            "Delta": fc["Delta"],
-        }
+        display_rows = [
+            {
+                "Stage / Snapshot": f"📌 Initial ({cap_dt.strftime('%H:%M:%S')})",
+                "Contract": fc["Contract"],
+                "Option Type": fc["Option Type"],
+                "Strike Price": fc["Strike Price"],
+                "Base Spot": round(l_spot, 2),
+                "Live Spot Now": round(float(live_spot), 2),
+                col_s5: s5_txt,
+                col_s10: s10_txt,
+                col_s15: s15_txt,
+                "Base Option": round(opt_now, 2),
+                "Live Option Now": round(float(live_opt_px), 2) if (live_opt_px is not None and live_opt_px > 0) else "—",
+                col_o5: o5_txt,
+                col_o10: o10_txt,
+                col_o15: o15_txt,
+                "Bias": fc["Bias"],
+                "Delta": fc["Delta"],
+            }
+        ]
+        row_colors: list[dict[str, str]] = [
+            {
+                col_s5: s5_clr,
+                col_s10: s10_clr,
+                col_s15: s15_clr,
+                col_o5: o5_clr,
+                col_o10: o10_clr,
+                col_o15: o15_clr,
+            }
+        ]
 
-        color_map = {
-            col_s5: s5_clr,
-            col_s10: s10_clr,
-            col_s15: s15_clr,
-            col_o5: o5_clr,
-            col_o10: o10_clr,
-            col_o15: o15_clr,
-        }
+        if "recalc_5m" in pred_state:
+            r5m = pred_state["recalc_5m"]
+            r5_b_sp = float(r5m["base_spot"])
+            r5_b_op = float(r5m["base_opt"])
+            r5_s10_t, r5_s10_c = _eval_cell(r5_b_sp, float(r5m["pred_spot_10m"]), actuals.get("10m", {}).get("spot"), tol_pct=0.0015)
+            r5_s15_t, r5_s15_c = _eval_cell(r5_b_sp, float(r5m["pred_spot_15m"]), actuals.get("15m", {}).get("spot"), tol_pct=0.0020)
+            r5_o10_t, r5_o10_c = _eval_cell(r5_b_op, float(r5m["pred_opt_10m"]), actuals.get("10m", {}).get("opt"), tol_pct=0.015)
+            r5_o15_t, r5_o15_c = _eval_cell(r5_b_op, float(r5m["pred_opt_15m"]), actuals.get("15m", {}).get("opt"), tol_pct=0.020)
+            display_rows.append(
+                {
+                    "Stage / Snapshot": f"🔄 +5m Update ({r5m['captured_at']})",
+                    "Contract": fc["Contract"],
+                    "Option Type": fc["Option Type"],
+                    "Strike Price": fc["Strike Price"],
+                    "Base Spot": round(r5_b_sp, 2),
+                    "Live Spot Now": round(float(live_spot), 2),
+                    col_s5: "—",
+                    col_s10: r5_s10_t,
+                    col_s15: r5_s15_t,
+                    "Base Option": round(r5_b_op, 2),
+                    "Live Option Now": round(float(live_opt_px), 2) if (live_opt_px is not None and live_opt_px > 0) else "—",
+                    col_o5: "—",
+                    col_o10: r5_o10_t,
+                    col_o15: r5_o15_t,
+                    "Bias": r5m.get("signal", fc["Bias"]),
+                    "Delta": r5m.get("delta", fc["Delta"]),
+                }
+            )
+            row_colors.append(
+                {col_s10: r5_s10_c, col_s15: r5_s15_c, col_o10: r5_o10_c, col_o15: r5_o15_c}
+            )
 
-        def _style_pred_cell(val: object, col_name: str) -> str:
-            clr = color_map.get(col_name, "")
+        if "recalc_10m" in pred_state:
+            r10m = pred_state["recalc_10m"]
+            r10_b_sp = float(r10m["base_spot"])
+            r10_b_op = float(r10m["base_opt"])
+            r10_s15_t, r10_s15_c = _eval_cell(r10_b_sp, float(r10m["pred_spot_15m"]), actuals.get("15m", {}).get("spot"), tol_pct=0.0015)
+            r10_o15_t, r10_o15_c = _eval_cell(r10_b_op, float(r10m["pred_opt_15m"]), actuals.get("15m", {}).get("opt"), tol_pct=0.015)
+            display_rows.append(
+                {
+                    "Stage / Snapshot": f"🔄 +10m Update ({r10m['captured_at']})",
+                    "Contract": fc["Contract"],
+                    "Option Type": fc["Option Type"],
+                    "Strike Price": fc["Strike Price"],
+                    "Base Spot": round(r10_b_sp, 2),
+                    "Live Spot Now": round(float(live_spot), 2),
+                    col_s5: "—",
+                    col_s10: "—",
+                    col_s15: r10_s15_t,
+                    "Base Option": round(r10_b_op, 2),
+                    "Live Option Now": round(float(live_opt_px), 2) if (live_opt_px is not None and live_opt_px > 0) else "—",
+                    col_o5: "—",
+                    col_o10: "—",
+                    col_o15: r10_o15_t,
+                    "Bias": r10m.get("signal", fc["Bias"]),
+                    "Delta": r10m.get("delta", fc["Delta"]),
+                }
+            )
+            row_colors.append({col_s15: r10_s15_c, col_o15: r10_o15_c})
+
+        def _style_pred_cell(row_idx: int, col_name: str) -> str:
+            clr = row_colors[row_idx].get(col_name, "") if row_idx < len(row_colors) else ""
             if clr == "green":
                 return "background-color: #1b5e20; color: #ffffff; font-weight: 600;"
             if clr == "red":
                 return "background-color: #b71c1c; color: #ffffff; font-weight: 600;"
             return ""
 
-        tbl_df = pd.DataFrame([display_row])
+        tbl_df = pd.DataFrame(display_rows)
         styled_tbl = tbl_df.style.apply(
-            lambda col: [_style_pred_cell(v, col.name) for v in col],
+            lambda col: [_style_pred_cell(idx, col.name) for idx in range(len(col))],
             axis=0,
         )
 
