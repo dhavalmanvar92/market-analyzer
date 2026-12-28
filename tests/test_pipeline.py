@@ -11,6 +11,7 @@ from src.fno_analysis import (
     black_scholes_greeks,
     build_recommended_fno_contract,
     compute_fno_metrics,
+    compute_fundamental_stability,
     get_indian_fno_expiries,
     implied_volatility_from_price,
     suggest_fno_strategy,
@@ -136,6 +137,10 @@ class TestPipeline(unittest.TestCase):
         )
         self.assertEqual(exp_day_contract["Option Price (Now)"], 150.0)
         self.assertIn("Next 5m Option", exp_day_contract)
+
+        fund = compute_fundamental_stability({"roe": 0.18, "beta": 1.45, "debt_to_equity": 150, "pe_ratio": 25, "forward_pe": 20})
+        self.assertGreaterEqual(fund["volatility_damping"], 0.55)
+        self.assertLess(fund["volatility_damping"], 1.0)
         self.assertIn("CE", contract["Option Type"])
         self.assertEqual(contract["Contract"], "RELIANCE26DEC1240CE")
         self.assertEqual(contract["Option Price (Now)"], 35.0)

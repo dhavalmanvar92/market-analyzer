@@ -31,6 +31,7 @@ from src.fno_analysis import (
     black_scholes_greeks,
     build_recommended_fno_contract,
     compute_fno_metrics,
+    compute_fundamental_stability,
     delete_fno_snapshot,
     get_indian_fno_expiries,
     load_fno_prediction_log,
@@ -559,19 +560,32 @@ def _render_live_5m_fno_panel(
             m_d = bundle_step.get("market_depth") or {"order_imbalance": 0.0, "summary": "Order book unavailable"}
             n5_s = bundle_step["news_bundle"]
 
-            atr_v = float(bundle_step["df_5m_ind"]["atr_14"].iloc[-1]) if "atr_14" in bundle_step["df_5m_ind"].columns else step_spot * 0.0010
+            atr_series = bundle_step["df_5m_ind"]["atr_14"].dropna() if "atr_14" in bundle_step["df_5m_ind"].columns else pd.Series(dtype=float)
+            atr_v = float(atr_series.iloc[-1]) if not atr_series.empty else step_spot * 0.0010
             if not np.isfinite(atr_v) or atr_v <= 0:
                 atr_v = step_spot * 0.0010
-            atr_p = atr_v / max(step_spot, 1.0)
+            atr_med = float(atr_series.median()) if not atr_series.empty else atr_v
+            if not np.isfinite(atr_med) or atr_med <= 0:
+                atr_med = atr_v
+            vol_expansion = atr_v / max(atr_med, 1e-6)
+            eff_atr_v = min(atr_v, 1.25 * atr_med)
+            atr_p = eff_atr_v / max(step_spot, 1.0)
+
+            fund = compute_fundamental_stability(info)
+            vol_regime_damp = (1.0 / (1.0 + 0.50 * max(0.0, vol_expansion - 1.2))) * float(fund["volatility_damping"])
             d_score = float(d_c.get("day_candle_score", 0.0))
             ou_rev = float(d_c.get("ou_reversion", 0.0))
             ob_r = float(m_d.get("order_imbalance", 0.0))
             ob_dir = ob_r if opt_type == "CE" else -ob_r
+            f_bias = float(fund["fundamental_bias"])
 
             def _fuse(base_r: float, h_bars: int) -> float:
                 sc = np.sqrt(h_bars)
-                cap = max(0.0002, 0.85 * atr_p * sc)
-                fused = base_r + (d_score * 0.20 * atr_p * sc) + (ou_rev * atr_p * sc) + (ob_dir * 0.18 * atr_p * sc)
+                cap = max(0.0002, 0.80 * atr_p * sc * vol_regime_damp)
+                fused = (
+                    base_r * vol_regime_damp
+                    + (d_score * 0.18 + ou_rev + ob_dir * 0.18 + f_bias * 0.10) * atr_p * sc * vol_regime_damp
+                )
                 return float(np.clip(fused, -cap, cap))
 
             r5 = _fuse(float(f5_s["final_expected_ret"]), 1)

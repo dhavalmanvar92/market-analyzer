@@ -328,6 +328,62 @@ def round_to_nse_strike(spot: float, ticker: str = "") -> float:
     return round(spot / step) * step
 
 
+def compute_fundamental_stability(info: dict[str, Any] | None) -> dict[str, Any]:
+    """Score fundamental quality, beta, leverage, and upcoming events to dampen volatile F&O swings."""
+    if not info:
+        return {"fundamental_bias": 0.0, "volatility_damping": 0.90, "summary": "Index / Neutral Fundamentals"}
+
+    pe = info.get("pe_ratio")
+    fpe = info.get("forward_pe")
+    roe = info.get("roe")
+    dte_ratio = info.get("debt_to_equity")
+    beta = info.get("beta")
+    events = info.get("events") or []
+
+    bias = 0.0
+    damp = 1.0
+    notes: list[str] = []
+
+    if roe is not None and isinstance(roe, (int, float)):
+        if roe >= 0.15:
+            bias += 0.05
+            notes.append(f"ROE {roe*100:.1f}%")
+        elif roe < 0.05:
+            bias -= 0.04
+            damp *= 0.92
+
+    if pe is not None and fpe is not None and isinstance(pe, (int, float)) and isinstance(fpe, (int, float)) and pe > 0 and fpe > 0:
+        if fpe < pe * 0.90:
+            bias += 0.04
+        elif fpe > pe * 1.15:
+            bias -= 0.04
+
+    if dte_ratio is not None and isinstance(dte_ratio, (int, float)) and dte_ratio > 120:
+        bias -= 0.04
+        damp *= 0.90
+        notes.append(f"High Debt {dte_ratio:.0f}")
+
+    if beta is not None and isinstance(beta, (int, float)) and beta > 0:
+        notes.append(f"Beta {beta:.2f}")
+        if beta > 1.25:
+            damp *= max(0.65, 1.0 - 0.25 * (beta - 1.2))
+
+    # Check if earnings or major corporate event is within 3 days
+    today_s = today_ist().isoformat()
+    for ev in events[:4]:
+        ev_type = str(ev.get("type", ""))
+        ev_date = str(ev.get("date", ""))
+        if "Earnings" in ev_type and ev_date >= today_s:
+            damp *= 0.80
+            notes.append("Upcoming Earnings")
+            break
+
+    bias = float(max(-0.15, min(0.15, bias)))
+    damp = float(max(0.55, min(1.0, damp)))
+    summary = ", ".join(notes) if notes else "Index / Standard Volatility"
+    return {"fundamental_bias": round(bias, 4), "volatility_damping": round(damp, 4), "summary": summary}
+
+
 def build_recommended_fno_contract(
     ticker: str,
     company_name: str,
@@ -403,7 +459,12 @@ def build_recommended_fno_contract(
     bs_delta_change = greeks_next["price"] - greeks_now["price"]
 
     opt_price_now = float(current_option_ltp) if (current_option_ltp is not None and current_option_ltp > 0) else greeks_now["price"]
-    opt_price_pred = max(0.05, round(opt_price_now + bs_delta_change, 2))
+    max_step_5m = 0.06 * math.sqrt(max(1, int(horizon_mins)) / 5.0)
+    raw_delta = bs_delta_change
+    if opt_price_now >= 20.0:
+        max_abs = opt_price_now * max_step_5m
+        raw_delta = max(-max_abs, min(max_abs, raw_delta))
+    opt_price_pred = max(0.05, round(opt_price_now + raw_delta, 2))
     opt_chg_pct = ((opt_price_pred - opt_price_now) / opt_price_now * 100.0) if opt_price_now > 0 else 0.0
 
     base_sym = ticker.split(".")[0].lstrip("^")
@@ -416,7 +477,7 @@ def build_recommended_fno_contract(
 
     if predicted_price_10m is not None and predicted_price_15m is not None:
         def _opt_at(target_spot: float, mins: int) -> tuple[float, str]:
-            v_m = max(0.03, vol * (1.0 + 0.012 * float(option_order_imbalance) * math.sqrt(mins / 5.0)))
+            v_m = max(0.03, vol * (1.0 + 0.010 * float(option_order_imbalance) * math.sqrt(mins / 5.0)))
             g_t = black_scholes_greeks(
                 spot=bs_spot + (target_spot - spot),
                 strike=atm_strike,
@@ -424,7 +485,11 @@ def build_recommended_fno_contract(
                 volatility=v_m,
                 option_type=option_type,
             )
-            px = max(0.05, round(opt_price_now + (g_t["price"] - greeks_now["price"]), 2))
+            delta_m = g_t["price"] - greeks_now["price"]
+            if opt_price_now >= 20.0:
+                cap_m = opt_price_now * (0.06 * math.sqrt(mins / 5.0))
+                delta_m = max(-cap_m, min(cap_m, delta_m))
+            px = max(0.05, round(opt_price_now + delta_m, 2))
             pct = ((px - opt_price_now) / opt_price_now * 100.0) if opt_price_now > 0 else 0.0
             return px, f"{px:,.2f} ({pct:+.2f}%)"
 
